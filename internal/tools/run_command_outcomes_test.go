@@ -16,22 +16,30 @@ func TestRunCommandOutcomes(t *testing.T) {
 		name string
 		args string
 		want string
+		// pipefail marks a case whose result depends on sh having the pipefail option. Such a
+		// case is skipped where sh lacks it, as dash does on Ubuntu 24.04: run_command then
+		// runs the command without the option, and a pipeline reports only its last command's
+		// status.
+		pipefail bool
 	}{
-		{"success without output", `{"command":"true"}`, "[command succeeded with no output]"},
-		{"exit code alone", `{"command":"echo out; exit 3"}`, "out\n[Exit code 3]"},
-		{"pipeline fails with its first command", `{"command":"false | cat; echo status=$?"}`, "status=1"},
-		{"pipeline reader stopped early", `{"command":"yes | head -1"}`, "y\n[Exit code 141: a command in a pipeline was stopped by SIGPIPE because the next one, such as head, stopped reading; usually not an error]"},
-		{"grep matching nothing", `{"command":"echo a | grep -l b | head"}`, "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing, and pipefail passes that on]"},
-		{"grep piped after a redirection", `{"command":"echo a | grep b 2>&1 | head"}`, "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing, and pipefail passes that on]"},
-		{"grep ending the command", `{"command":"echo a >/dev/null; grep -E 'BUILD|FAILED' /dev/null"}`, "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing]"},
-		{"grep before ||", `{"command":"echo a | grep b || exit 1"}`, "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing]"},
-		{"cmp finding a difference", `{"command":"echo a | cmp - /dev/null >/dev/null 2>&1"}`, "[Exit code 1: the command runs cmp, which also exits 1 when it finds a difference]"},
-		{"exit 1 without such a command", `{"command":"echo groups; exit 1"}`, "groups\n[Exit code 1]"},
-		{"killed by a signal", `{"command":"kill -9 $$"}`, "[Exit code -1: signal: killed]"},
-		{"per-call timeout", `{"command":"sleep 30","timeout_seconds":1}`, "[command timed out]"},
+		{name: "success without output", args: `{"command":"true"}`, want: "[command succeeded with no output]"},
+		{name: "exit code alone", args: `{"command":"echo out; exit 3"}`, want: "out\n[Exit code 3]"},
+		{name: "pipeline fails with its first command", args: `{"command":"false | cat; echo status=$?"}`, want: "status=1", pipefail: true},
+		{name: "pipeline reader stopped early", args: `{"command":"yes | head -1"}`, want: "y\n[Exit code 141: a command in a pipeline was stopped by SIGPIPE because the next one, such as head, stopped reading; usually not an error]", pipefail: true},
+		{name: "grep matching nothing", args: `{"command":"echo a | grep -l b | head"}`, want: "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing, and pipefail passes that on]", pipefail: true},
+		{name: "grep piped after a redirection", args: `{"command":"echo a | grep b 2>&1 | head"}`, want: "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing, and pipefail passes that on]", pipefail: true},
+		{name: "grep ending the command", args: `{"command":"echo a >/dev/null; grep -E 'BUILD|FAILED' /dev/null"}`, want: "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing]"},
+		{name: "grep before ||", args: `{"command":"echo a | grep b || exit 1"}`, want: "[Exit code 1: the command runs grep, which also exits 1 when it matches nothing]"},
+		{name: "cmp finding a difference", args: `{"command":"echo a | cmp - /dev/null >/dev/null 2>&1"}`, want: "[Exit code 1: the command runs cmp, which also exits 1 when it finds a difference]"},
+		{name: "exit 1 without such a command", args: `{"command":"echo groups; exit 1"}`, want: "groups\n[Exit code 1]"},
+		{name: "killed by a signal", args: `{"command":"kill -9 $$"}`, want: "[Exit code -1: signal: killed]"},
+		{name: "per-call timeout", args: `{"command":"sleep 30","timeout_seconds":1}`, want: "[command timed out]"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.pipefail && !shellHasPipefail() {
+				t.Skip("sh has no pipefail option")
+			}
 			out, err := (&RunCommandTool{}).Execute(context.Background(), tc.args)
 			if err != nil || out != tc.want {
 				t.Errorf("got %q, %v; want %q", out, err, tc.want)

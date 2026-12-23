@@ -26,10 +26,10 @@ func TestLeavingAMultiRowPromptMovesBelowIt(t *testing.T) {
 			mark := screen.Len()
 			screen.Type(t, key)
 			<-ch
-			screen.waitForAfter(t, mark, "\x1b[2B")
-			if after := screen.String()[mark:]; !strings.Contains(after, "\x1b[2B\r\n") {
-				t.Errorf("%s left the prompt with %q", name, after)
-			}
+			// The new line can reach the screen in a later read than the cursor movement, so
+			// the test waits for both together. Waiting for the movement alone and then
+			// looking for the new line fails on a slow machine.
+			screen.waitForAfter(t, mark, "\x1b[2B\r\n")
 		})
 	}
 }
