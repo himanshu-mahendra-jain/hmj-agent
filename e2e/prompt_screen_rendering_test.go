@@ -107,8 +107,8 @@ func TestMultiLinePromptEditing(t *testing.T) {
 	s.Quit()
 }
 
-// TestWidePromptCharactersKeepCursorInPlace types double-width characters and checks that
-// the cursor sits right after them and that moving left steps one character at a time.
+// TestWidePromptCharactersKeepCursorInPlace types double-width characters and checks that the
+// cursor is right after them and that moving left steps one character at a time.
 func TestWidePromptCharactersKeepCursorInPlace(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

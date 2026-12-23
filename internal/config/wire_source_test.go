@@ -17,6 +17,8 @@ func TestWireAPISource(t *testing.T) {
 		{"anthropic host url rule", Provider{BaseURL: "https://api.anthropic.com"}, APIAnthropic, SourceURL},
 		{"messages suffix url rule", Provider{BaseURL: "https://gw.example/v1/messages/"}, APIAnthropic, SourceURL},
 		{"chat completions suffix url rule", Provider{BaseURL: "https://gw.example/v1/chat/completions"}, APICompletions, SourceURL},
+		{"chat completions suffix wins over anthropic in the path", Provider{BaseURL: "https://proxy.local/anthropic/chat/completions"}, APICompletions, SourceURL},
+		{"anthropic path of a proxy", Provider{BaseURL: "https://proxy.local/anthropic"}, APIAnthropic, SourceURL},
 		{"ambiguous v1 base is default", Provider{BaseURL: "https://vyceai.com/v1"}, APIResponses, SourceDefault},
 		{"empty base is default", Provider{}, APIResponses, SourceDefault},
 	}

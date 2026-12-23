@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -84,6 +85,14 @@ func newFakeServer(t *testing.T, routes fakeRoutes) (*httptest.Server, *atomic.I
 	return srv, &hits
 }
 
+// countingTransport sends requests through the default transport and counts them.
+type countingTransport struct{ sent atomic.Int64 }
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.sent.Add(1)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 func defaultProvider(baseURL string) config.Provider {
 	return config.Provider{BaseURL: baseURL, APIKey: "test-key", Models: []config.Model{{ID: "gpt-test"}}}
 }
@@ -148,8 +157,9 @@ func TestDetectWireAPIShapes(t *testing.T) {
 			wantSource: config.SourceDefault,
 		},
 		{
-			// Live vyceai-style gateway: Responses answers, and the Anthropic route also returns an
-			// Anthropic-shaped 400. Responses is tried first and wins.
+			// A gateway of the vyceai kind answers on Responses, and its Anthropic route also
+			// returns an Anthropic-shaped 400. Responses is tried first, so it is the protocol
+			// found.
 			name: "responses and anthropic both answer",
 			routes: fakeRoutes{
 				"/responses":   jsonReply(400, openAIErr),
@@ -326,6 +336,79 @@ func TestDetectWireAPIRemembersNoMatchInProcess(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
 		t.Error("a no-match result must not change the config file")
+	}
+}
+
+// An endpoint that cannot be reached, as a local server that is not running yet, gets the
+// responses default for that call only, after one probe: the other routes are on the same
+// host. Once the server answers, the next call detects its protocol.
+func TestDetectWireAPIProbesAgainAfterAnUnreachableEndpoint(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil { // nothing listens there, so a connection is refused
+		t.Fatal(err)
+	}
+	base := "http://" + addr + "/v1"
+	path := writeTestConfig(t, "local", base)
+	before, _ := os.ReadFile(path)
+	c := newDetectClient(t, path)
+	probes := &countingTransport{}
+	c.HTTPClient = &http.Client{Transport: probes}
+	provider := defaultProvider(base)
+
+	for range 2 {
+		api, source, err := c.DetectWireAPI(context.Background(), "local", provider)
+		if api != config.APIResponses || source != config.SourceDefault || err != nil {
+			t.Fatalf("with nothing listening = (%s, %s, %v), want the responses default", api, source, err)
+		}
+	}
+	if n := probes.sent.Load(); n != 2 {
+		t.Errorf("%d probes sent in two calls, want one per call", n)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("an unreachable endpoint must not change the config file")
+	}
+
+	// The server starts, speaking Chat Completions only.
+	ln, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Skipf("the port was taken meanwhile: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			jsonReply(400, openAIErr)(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	api, source, err := c.DetectWireAPI(context.Background(), "local", provider)
+	if api != config.APICompletions || source != SourceProbed || err != nil {
+		t.Errorf("once the server answers = (%s, %s, %v), want completions, probed", api, source, err)
+	}
+}
+
+// A probe that got a connection and then failed says nothing about the other routes, so
+// they are still tried.
+func TestDetectWireAPIGoesOnAfterAProbeThatConnectedAndFailed(t *testing.T) {
+	srv, hits := newFakeServer(t, fakeRoutes{
+		"/responses": func(w http.ResponseWriter, _ *http.Request) {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				conn.Close() // the connection drops before any reply
+			}
+		},
+		"/chat/completions": jsonReply(400, openAIErr),
+	})
+	c := newDetectClient(t, writeTestConfig(t, "p", srv.URL))
+	api, source, err := c.DetectWireAPI(context.Background(), "p", defaultProvider(srv.URL))
+	if api != config.APICompletions || source != SourceProbed || err != nil {
+		t.Errorf("got (%s, %s, %v) after %d requests, want completions, probed", api, source, err, hits.Load())
 	}
 }
 

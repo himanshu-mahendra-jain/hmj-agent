@@ -52,8 +52,8 @@ func TestEditCallShowsEveryEdit(t *testing.T) {
 	}
 }
 
-// TestEditCallShowsReplaceAll checks that a single edit with replace_all shows every
-// occurrence replaced, not just the first.
+// TestEditCallShowsReplaceAll checks that a single edit with replace_all shows every occurrence
+// replaced, not only the first.
 func TestEditCallShowsReplaceAll(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "f.txt")
 	if err := os.WriteFile(path, []byte("cat\ndog\ncat\n"), 0o644); err != nil {
@@ -85,8 +85,8 @@ func TestEditCallThatWillFailShowsEachEdit(t *testing.T) {
 }
 
 // TestResumedEditCallShowsNoDiff checks that an edit_file call in a resumed transcript shows its
-// old and new text as written, not a diff against the file as it is now: an insertion whose
-// anchor is still there would otherwise be applied a second time and shown as a duplicate.
+// old and new text as written, not a diff against the file as it is on resume: an insertion
+// whose anchor is still there would otherwise be applied a second time and shown as a duplicate.
 func TestResumedEditCallShowsNoDiff(t *testing.T) {
 	theme.SetEnabled(false)
 	path := filepath.Join(t.TempDir(), "imports.kt")
@@ -100,10 +100,10 @@ func TestResumedEditCallShowsNoDiff(t *testing.T) {
 	conv := &session.Conversation{Messages: []chat.Message{
 		{Role: "user", Content: "add the import"},
 		{Role: "assistant", ToolCalls: []chat.ToolCall{{ID: "e1", Type: "function", Function: chat.ToolCallFunction{Name: "edit_file", Arguments: string(args)}}}},
-		{Role: "tool", ToolCallID: "e1", Content: "successfully replaced 1 occurrence(s) in " + path},
+		{Role: "tool", ToolCallID: "e1", Content: "replaced 1 occurrence(s) in " + path},
 	}}
 	out := captureOutput(t, func() { PrintConversationHistory(conv) })
-	if strings.Contains(out, "+1 lines") || strings.Contains(out, "3 + ") {
+	if strings.Contains(out, "+1 line") || strings.Contains(out, "3 + ") {
 		t.Errorf("a resumed edit_file call shows a diff against the file as it is now:\n%s", out)
 	}
 	for _, want := range []string{"edit_file: " + path + "\n", "-  import a.remember", "+ import a.rememberSaveable"} {

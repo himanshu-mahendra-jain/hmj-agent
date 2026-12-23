@@ -22,20 +22,21 @@ func (p pictureTool) ExecuteWithImages(context.Context, string) (tools.Result, e
 }
 
 // TestRunToolPassesImagesOn checks that a tool's pictures reach the tool message, and that a
-// failed call carries only its error.
+// failed call returns only its error.
 func TestRunToolPassesImagesOn(t *testing.T) {
 	tc := chat.ToolCall{ID: "c1", Function: chat.ToolCallFunction{Name: "picture_tool", Arguments: "{}"}}
 	r := &Runner{Tools: map[string]tools.Tool{"picture_tool": pictureTool{}}}
 	var text string
 	var images []chat.Image
-	captureOutput(t, func() { text, images = r.runTool(context.Background(), tc, nil) })
-	if text != "a picture" || len(images) != 1 || images[0].File != "x.png" {
-		t.Errorf("got %q, %v; want the text and one picture", text, images)
+	var failed bool
+	captureOutput(t, func() { text, images, failed = r.runTool(context.Background(), tc, nil) })
+	if text != "a picture" || len(images) != 1 || images[0].File != "x.png" || failed {
+		t.Errorf("got %q, %v, failed %v; want the text and one picture", text, images, failed)
 	}
 
 	r.Tools["picture_tool"] = pictureTool{err: errors.New("broken")}
-	captureOutput(t, func() { text, images = r.runTool(context.Background(), tc, nil) })
-	if text != "error: broken" || images != nil {
-		t.Errorf("failed call: got %q, %v; want only the error", text, images)
+	captureOutput(t, func() { text, images, failed = r.runTool(context.Background(), tc, nil) })
+	if text != "error: broken" || images != nil || !failed {
+		t.Errorf("failed call: got %q, %v, failed %v; want only the error", text, images, failed)
 	}
 }

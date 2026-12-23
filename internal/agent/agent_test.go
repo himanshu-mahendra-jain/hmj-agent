@@ -89,7 +89,7 @@ func TestHandleNewKeepsEarlierConversations(t *testing.T) {
 func TestNewRunnerWithTools(t *testing.T) {
 	cfg := config.Config{}
 	client := chat.NewClient(cfg)
-	runner := NewRunnerWithTools(client, cfg, []tools.Tool{&tools.ReadFileTool{}})
+	runner := NewRunnerWithTools(client, []tools.Tool{&tools.ReadFileTool{}})
 
 	if len(runner.Tools) != 1 {
 		t.Fatalf("expected 1 tool registered, got %d", len(runner.Tools))
@@ -105,25 +105,26 @@ func TestNewRunnerWithTools(t *testing.T) {
 func TestPrintExpandedToolResult(t *testing.T) {
 	for _, tc := range []struct {
 		tool, output string
+		failed       bool
 		d            time.Duration
 		want         []string
 	}{
-		{"read_file", "[empty file]", 0, []string{"[empty file]"}},
-		{"read_file", "line 1\nline 2", 150 * time.Millisecond, []string{"line 1", "line 2", "150ms"}},
-		{"write_file", "error: something went wrong", 50 * time.Millisecond, []string{"50ms"}},
-		{"generic_tool", "output row 1\noutput row 2", 0, []string{"output row 1", "output row 2"}},
+		{"read_file", "[empty file]", false, 0, []string{"[empty file]"}},
+		{"read_file", "line 1\nline 2", false, 150 * time.Millisecond, []string{"line 1", "line 2", "150ms"}},
+		{"write_file", "error: something went wrong", true, 50 * time.Millisecond, []string{"50ms"}},
+		{"generic_tool", "output row 1\noutput row 2", false, 0, []string{"output row 1", "output row 2"}},
 	} {
-		out := captureOutput(t, func() { printExpandedToolResult(tc.tool, tc.output, tc.d) })
+		out := captureOutput(t, func() { printExpandedToolResult(tc.tool, tc.output, tc.failed, tc.d) })
 		for _, w := range tc.want {
 			if !strings.Contains(out, w) {
 				t.Errorf("%s %q: output %q lacks %q", tc.tool, tc.output, out, w)
 			}
 		}
 	}
-	if errOut := captureStderr(t, func() { printExpandedToolResult("write_file", "error: something went wrong") }); !strings.Contains(errOut, "something went wrong") {
+	if errOut := captureStderr(t, func() { printExpandedToolResult("write_file", "error: something went wrong", true) }); !strings.Contains(errOut, "something went wrong") {
 		t.Errorf("an error result is not on stderr: %q", errOut)
 	}
-	if out := captureOutput(t, func() { printExpandedToolResult("write_file", "") }); strings.Contains(out, "\n\n\n") {
+	if out := captureOutput(t, func() { printExpandedToolResult("write_file", "", false) }); strings.Contains(out, "\n\n\n") {
 		t.Errorf("an empty result printed blank lines: %q", out)
 	}
 }

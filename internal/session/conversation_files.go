@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,10 +15,11 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-// The session directory holds one file per conversation, conversations/<id>.json, so two hmj
-// processes in the same project each write only the conversation they have open, and state.json,
-// with the conversation last active and the default model. An hmj locks the conversation it has
-// open (conversation_lock.go); no other hmj opens, renames or deletes it meanwhile.
+// The session directory has one file per conversation, conversations/<id>.json, so two hmj
+// processes in the same project each write only the conversation they have open. It also has
+// state.json, with the conversation last active and the default model. An hmj locks the
+// conversation it has open (conversation_lock.go); no other hmj opens, renames or deletes it
+// meanwhile.
 const (
 	conversationsDirName = "conversations"
 	stateFileName        = "state.json"
@@ -98,6 +98,13 @@ func (sm *SessionManager) readConversation(id string) (*Conversation, fileStamp,
 		return nil, fileStamp{}, err
 	}
 	if decodeErr != nil {
+		// claimConversation creates a new conversation's file empty and writes it a moment
+		// later, with the conversation locked throughout. An empty file that another hmj has
+		// locked is therefore a conversation being created, not a damaged one, and moving it
+		// aside would take the file from under its creator.
+		if _, held := lockedElsewhere(sm.lockPath(id)); held && fi.Size() == 0 {
+			return nil, fileStamp{}, decodeErr
+		}
 		setAside(path, id, decodeErr)
 		return nil, fileStamp{}, decodeErr
 	}
@@ -125,12 +132,19 @@ const maxCorruptBackups = 5
 // pruneCorruptBackups deletes all but the newest maxCorruptBackups damaged copies of path.
 // Their timestamp suffixes sort chronologically by name.
 func pruneCorruptBackups(path string) {
-	backups, err := filepath.Glob(path + ".corrupt.*")
-	if err != nil || len(backups) <= maxCorruptBackups {
+	// The directory is listed rather than searched with a glob, because the path to it may
+	// contain characters such as [ that a glob takes for a pattern.
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
 		return
 	}
-	slices.Sort(backups)
-	for _, old := range backups[:len(backups)-maxCorruptBackups] {
+	var backups []string
+	for _, e := range entries { // in name order
+		if strings.HasPrefix(e.Name(), filepath.Base(path)+".corrupt.") {
+			backups = append(backups, filepath.Join(filepath.Dir(path), e.Name()))
+		}
+	}
+	for _, old := range backups[:max(len(backups)-maxCorruptBackups, 0)] {
 		if err := os.Remove(old); err != nil {
 			fmt.Fprintf(os.Stderr, "  An older damaged copy could not be removed: %v\n", err)
 		}
@@ -139,8 +153,8 @@ func pruneCorruptBackups(path string) {
 
 // writeConversation writes conv to its file and records the version written.
 func (sm *SessionManager) writeConversation(conv *Conversation) error {
-	// Compact encoding: conversations are machine-managed state (history is browsable in-app
-	// via Ctrl+Y / /history), so smaller files and less marshal CPU win over readability.
+	// The encoding is compact. Only hmj reads these files, since the user browses a conversation
+	// with Ctrl+Y or /history, so small files and fast encoding matter more than readable JSON.
 	raw, err := json.Marshal(conv)
 	if err != nil {
 		return err
@@ -198,10 +212,10 @@ func writeFileAtomic(path string, data []byte) error {
 // by a process that ended in the middle of a write; a write in progress takes far less.
 const staleTempAge = time.Minute
 
-// pruneTempFiles removes the temporary files writeFileAtomic leaves when the process ends between
-// creating and renaming one, as a kill or a second signal during shutdown can make it, from the
-// session directory and its conversations. One newer than staleTempAge may be another hmj's
-// write in progress, so it is kept.
+// pruneTempFiles removes, from the session directory and its conversations, the temporary files
+// that writeFileAtomic leaves when the process ends between creating one and renaming it, as it
+// can on a kill or on a second signal during shutdown. A file younger than staleTempAge may be
+// another hmj's write in progress, so it is kept.
 func (sm *SessionManager) pruneTempFiles() {
 	now := time.Now()
 	for _, dir := range []string{sm.dir, sm.conversationsDir()} {
@@ -235,7 +249,8 @@ func removeTemp(path string) error {
 
 // refreshLocked brings the conversations in memory up to date with the session directory: it
 // reads the conversations another hmj created or changed, and drops those it deleted. The
-// conversation this hmj has open is its own, so its file is not read back.
+// conversation this hmj has open is its own, so its file is not read back, and one that could
+// never be saved is kept.
 func (sm *SessionManager) refreshLocked() {
 	entries, err := os.ReadDir(sm.conversationsDir())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -267,7 +282,7 @@ func (sm *SessionManager) refreshLocked() {
 		sm.stamps[id] = stamp
 	}
 	for id := range sm.Conversations {
-		if !onDisk[id] && !sm.isOpenHere(id) {
+		if !onDisk[id] && !sm.isOpenHere(id) && !sm.onlyInMemory(id) {
 			delete(sm.Conversations, id)
 			delete(sm.stamps, id)
 		}

@@ -48,5 +48,3 @@ func BenchmarkSession_JSONSerialization(b *testing.B) {
 		}
 	}
 }
-
-// --- Parsing & Matching Benchmarks ---

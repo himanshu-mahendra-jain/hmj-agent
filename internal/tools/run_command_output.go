@@ -98,8 +98,8 @@ func (o *commandOutput) write(p []byte) string {
 		o.tail = append(o.tail, p...)
 		o.writeLog(p)
 	}
-	// Trim the tail now and then rather than on every write; one byte more than shown is kept
-	// to tell whether the shown part starts a line.
+	// The tail is trimmed once it is over twice the shown size instead of on every write; one
+	// byte more than shown is kept to tell whether the shown part starts a line.
 	if len(o.tail) > 2*commandTailBytes {
 		o.tail = append([]byte(nil), o.tail[len(o.tail)-commandTailBytes-1:]...)
 	}

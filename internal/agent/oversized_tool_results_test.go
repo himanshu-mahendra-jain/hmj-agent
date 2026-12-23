@@ -35,7 +35,7 @@ func runBigToolTurn(t *testing.T, size int, replies ...http.HandlerFunc) (*scrip
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, append([]http.HandlerFunc{toolCallReply("big", "{}")}, replies...)...)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: size}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: size}})
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 	var err error
 	out := captureOutput(t, func() { err = r.Run(context.Background(), conv, "read the big thing") })
@@ -87,7 +87,7 @@ func TestOverflowThatPersistsKeepsTheRemoval(t *testing.T) {
 	p := newScriptedProvider(t, toolCallReply("big", "{}"), overflowReply, overflowReply)
 	p.QueueCompact(statusReply(http.StatusUnauthorized, `{"error":{"message":"bad key"}}`))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: 100 * 1024}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: 100 * 1024}})
 	r.Client.RetryConfig = chat.RetryConfig{}
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 	var err error
@@ -168,6 +168,29 @@ func TestRemoveLargestStepResultChoosesTheLargestOfTheStep(t *testing.T) {
 	}
 	if conv.Messages[2].Content != big+big || conv.Messages[6].Content != "small" {
 		t.Error("changed a result outside the step, or a small one")
+	}
+}
+
+// TestRemoveLargestStepResultCountsPictures checks that a picture counts as the text that takes
+// as many tokens, that it is removed with its result, and that the note names it.
+func TestRemoveLargestStepResultCountsPictures(t *testing.T) {
+	conv := &session.Conversation{Messages: []chat.Message{
+		{Role: "assistant", ToolCalls: []chat.ToolCall{
+			{ID: "text", Function: chat.ToolCallFunction{Name: "run_command"}},
+			{ID: "picture", Function: chat.ToolCallFunction{Name: "read_file"}},
+		}},
+		{Role: "tool", ToolCallID: "text", Content: strings.Repeat("x", 100*1024)},
+		{Role: "tool", ToolCallID: "picture", Content: "shot.png", Images: []chat.Image{{File: "a.png", Width: 2000, Height: 1500}}},
+	}}
+	for _, want := range [][2]string{{"run_command", "100 KB"}, {"read_file", "1 picture"}} {
+		name, removed, ok := removeLargestStepResult(conv)
+		if !ok || name != want[0] || removed != want[1] {
+			t.Fatalf("removed %q (%q, %v), want %q (%q)", name, removed, ok, want[0], want[1])
+		}
+	}
+	result := conv.Messages[2]
+	if len(result.Images) != 0 || !strings.HasPrefix(result.Content, "[the read_file result (1 picture) was removed: ") {
+		t.Errorf("the picture's result is now %q with %d pictures", result.Content, len(result.Images))
 	}
 }
 

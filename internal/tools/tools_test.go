@@ -32,13 +32,13 @@ func TestEditFileIgnoreWhitespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Calling with spaces instead of tabs and ignore_whitespace: true succeeds
+	// A call with spaces instead of tabs succeeds when ignore_whitespace is true.
 	req := `{"path":"code.go","old_string":"    func add(a, b int) int {\n        return a + b\n    }","new_string":"\tfunc add(a, b int) int {\n\t\treturn a + b + 1\n\t}","ignore_whitespace":true}`
 	res, err := tool.Execute(ctx, req)
 	if err != nil {
 		t.Fatalf("unexpected error with ignore_whitespace: %v", err)
 	}
-	if !strings.Contains(res, "successfully replaced 1 occurrence(s)") {
+	if !strings.Contains(res, "replaced 1 occurrence(s)") {
 		t.Fatalf("unexpected result message: %s", res)
 	}
 
@@ -64,21 +64,21 @@ func TestEditFileAmbiguousIgnoreWhitespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// old_string uses spaces, content uses tabs -> exact count is 0
+	// old_string uses spaces and the content uses tabs, so there is no exact match.
 	target := "    func foo() {\n"
 
-	// Without replace_all, ambiguous ignore_whitespace should fail
+	// Without replace_all, an ignore_whitespace match in two places must fail.
 	_, err := tool.Execute(ctx, `{"path":"duplicate.txt","old_string":"    func foo() {\n","new_string":"\tfunc bar() {\n","ignore_whitespace":true}`)
 	if err == nil || !strings.Contains(err.Error(), "found 2 times with flexible whitespace") {
 		t.Fatalf("expected ambiguous flexible error, got: %v", err)
 	}
 
-	// With replace_all: true, it should replace all occurrences
+	// With replace_all it must replace every occurrence.
 	res, err := tool.Execute(ctx, `{"path":"duplicate.txt","old_string":"`+strings.ReplaceAll(target, "\n", "\\n")+`","new_string":"\tfunc bar() {\n","ignore_whitespace":true,"replace_all":true}`)
 	if err != nil {
 		t.Fatalf("unexpected error with replace_all: %v", err)
 	}
-	if !strings.Contains(res, "successfully replaced 2 occurrence(s)") {
+	if !strings.Contains(res, "replaced 2 occurrence(s)") {
 		t.Fatalf("unexpected response: %s", res)
 	}
 
@@ -104,13 +104,14 @@ func TestEditFileOverlappingMatchesNoPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// old_string matches 2 consecutive lines. In a 3-line file, windows overlap if not advanced correctly.
+	// old_string matches 2 consecutive lines. In a 3-line file the windows overlap unless
+	// the search moves past each match.
 	req := `{"path":"overlap.txt","old_string":"    a\n    a","new_string":"    b","ignore_whitespace":true,"replace_all":true}`
 	res, err := tool.Execute(ctx, req)
 	if err != nil {
 		t.Fatalf("unexpected error on overlapping replace: %v", err)
 	}
-	if !strings.Contains(res, "successfully replaced") {
+	if !strings.Contains(res, "replaced") {
 		t.Fatalf("unexpected result: %s", res)
 	}
 
@@ -140,7 +141,8 @@ func TestEditFilePreviewRuneSafeUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Trigger whitespace near-match diagnostic with spaces
+	// old_string differs from the file only in whitespace, which gives the near-match
+	// error.
 	req := `{"path":"cjk.txt","old_string":"    ` + cjkLine + `\n    ` + cjkLine + `","new_string":"// replaced"}`
 	_, err := tool.Execute(ctx, req)
 	if err == nil {
@@ -168,7 +170,7 @@ func TestEditFileLineHintsAndFirstLineMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Whitespace mismatch shows line numbers and preview
+	// A whitespace mismatch is reported with line numbers and a preview.
 	_, err := tool.Execute(ctx, `{"path":"preview_test.go","old_string":"  func compute() int {\n    x := 10\n    return x\n  }","new_string":"// replaced"}`)
 	if err == nil {
 		t.Fatal("expected error")
@@ -181,7 +183,7 @@ func TestEditFileLineHintsAndFirstLineMatch(t *testing.T) {
 		t.Errorf("expected preview line 3 in error, got: %s", errStr)
 	}
 
-	// First line matches but subsequent lines differ
+	// The first line matches and the following lines differ.
 	_, err = tool.Execute(ctx, `{"path":"preview_test.go","old_string":"func compute() int {\n\tx := 999\n\treturn x\n}","new_string":"// replaced"}`)
 	if err == nil {
 		t.Fatal("expected error")
@@ -191,14 +193,14 @@ func TestEditFileLineHintsAndFirstLineMatch(t *testing.T) {
 	}
 }
 
-func TestRunCommandHighFidelityDiagnostics(t *testing.T) {
+func TestRunCommandReportsStderrAndExitCode(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 
 	tool := &tools.RunCommandTool{}
 	ctx := context.Background()
 
-	// 1. Both stdout and stderr present
+	// The command writes to stdout and to stderr.
 	res, err := tool.Execute(ctx, `{"command":"echo 'out msg'; >&2 echo 'err msg'; exit 7"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -213,7 +215,7 @@ func TestRunCommandHighFidelityDiagnostics(t *testing.T) {
 		t.Errorf("exit notice must not repeat the redundant ExitError text, got: %s", res)
 	}
 
-	// 2. Only stderr present
+	// The command writes to stderr only.
 	res, err = tool.Execute(ctx, `{"command":">&2 echo 'syntax error on line 5'; exit 1"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -234,20 +236,20 @@ func TestFastSyntaxCheckAutoFeedback(t *testing.T) {
 	editTool := &tools.EditFileTool{}
 	ctx := context.Background()
 
-	// 1. Write invalid Go file -> syntax warning appended
+	// Writing a Go file with a syntax error adds a warning.
 	badGoPath := filepath.Join("pkg", "broken.go")
 	res, err := writeTool.Execute(ctx, `{"path":"`+badGoPath+`","content":"package broken\nfunc foo( {\n"}`)
 	if err != nil {
 		t.Fatalf("write_file should not return fatal error on syntax issue: %v", err)
 	}
-	if !strings.Contains(res, "successfully wrote") {
+	if !strings.Contains(res, "wrote") {
 		t.Fatalf("expected successful write: %s", res)
 	}
 	if !strings.Contains(res, "[syntax warning:") {
 		t.Fatalf("expected syntax warning for broken Go code, got: %s", res)
 	}
 
-	// 2. Edit to valid Go file -> syntax warning gone
+	// Editing it into valid Go removes the warning.
 	res, err = editTool.Execute(ctx, `{"path":"`+badGoPath+`","old_string":"func foo( {\n","new_string":"func foo() {}\n"}`)
 	if err != nil {
 		t.Fatalf("unexpected edit error: %v", err)
@@ -256,7 +258,7 @@ func TestFastSyntaxCheckAutoFeedback(t *testing.T) {
 		t.Fatalf("expected no syntax warning for valid Go code, got: %s", res)
 	}
 
-	// 3. Write invalid JSON file -> syntax warning appended
+	// Writing invalid JSON adds a warning.
 	badJSONPath := "settings.json"
 	res, err = writeTool.Execute(ctx, `{"path":"`+badJSONPath+`","content":"{\"key\": 123,}"}`)
 	if err != nil {
@@ -266,7 +268,7 @@ func TestFastSyntaxCheckAutoFeedback(t *testing.T) {
 		t.Fatalf("expected JSON syntax warning, got: %s", res)
 	}
 
-	// 4. Write valid JSON file -> no warning
+	// Writing valid JSON adds none.
 	res, err = writeTool.Execute(ctx, `{"path":"`+badJSONPath+`","content":"{\"key\": 123}"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -275,7 +277,7 @@ func TestFastSyntaxCheckAutoFeedback(t *testing.T) {
 		t.Fatalf("expected clean JSON write, got: %s", res)
 	}
 
-	// 5. Test FastSyntaxCheck helper directly on python
+	// FastSyntaxCheck is called directly on Python code.
 	pyCode := []byte("def test(:\n    pass\n")
 	warn := tools.FastSyntaxCheck(ctx, "test.py", pyCode)
 	if warn != "" && !strings.Contains(warn, "[syntax warning:") {
@@ -338,7 +340,7 @@ func TestEditFile10MBCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Truncate to 11MB
+	// The file is extended to 11MB, which is over the size limit.
 	if err := f.Truncate(11 * 1024 * 1024); err != nil {
 		f.Close()
 		t.Fatal(err)
@@ -371,8 +373,8 @@ func TestRunCommandInheritsEnvironment(t *testing.T) {
 	}
 }
 
-func TestComprehensiveWebSearchEndpointsAndDDG(t *testing.T) {
-	// Mock DDG HTML endpoint returning search results
+func TestWebSearchDecodesDuckDuckGoLinks(t *testing.T) {
+	// The mock DuckDuckGo HTML endpoint returns search results.
 	htmlResp := `<html><body>
 		<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fgo.dev%2Flearn&rut=test">Learn Go</a>
 		<div class="result__snippet">Get started with Go programming language tutorials.</div>
@@ -411,7 +413,7 @@ func TestParentContextCancellationSubprocess(t *testing.T) {
 		done <- out
 	}()
 
-	// Allow process to spawn
+	// The loop waits until the command has written its process ID.
 	var pid int
 	for deadline := time.Now().Add(5 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if data, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(data), "\n") {
@@ -422,7 +424,6 @@ func TestParentContextCancellationSubprocess(t *testing.T) {
 		t.Fatal("the command never wrote its pid")
 	}
 
-	// Cancel the parent context
 	cancel()
 
 	select {
@@ -464,7 +465,7 @@ func TestCappedWriterRunCommand(t *testing.T) {
 	tool := &tools.RunCommandTool{}
 	ctx := context.Background()
 
-	// Generate ~100KB of output, which exceeds the 64KB buffer cap
+	// The command writes about 100KB, more than the 64KB that is kept.
 	args, err := json.Marshal(map[string]any{
 		"command": "head -c 100000 /dev/zero | tr '\\0' 'x'",
 	})
@@ -620,7 +621,7 @@ func TestWebSearchDeterministicWithMock(t *testing.T) {
 }
 
 func TestWebSearchFallbacksAndValidation(t *testing.T) {
-	// 1. Validation errors
+	// Invalid arguments are refused.
 	tool := &tools.WebSearchTool{}
 	if _, err := tool.Execute(context.Background(), "{invalid"); err == nil {
 		t.Fatal("expected error on invalid json")
@@ -629,10 +630,10 @@ func TestWebSearchFallbacksAndValidation(t *testing.T) {
 		t.Fatal("expected error on empty query")
 	}
 
-	// 2. Wikipedia fallback
+	// When the earlier backends fail, Wikipedia answers.
 	wikiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		// Wikipedia article search format: {"query": {"search": [{title, snippet}]}}
+		// Wikipedia's article search answers as {"query": {"search": [{title, snippet}]}}.
 		if err := json.MarshalWrite(w, map[string]any{"query": map[string]any{"search": []map[string]string{
 			{"title": "Go (programming language)", "snippet": "Go is a statically typed compiled language."},
 		}}}); err != nil {
@@ -657,7 +658,7 @@ func TestWebSearchFallbacksAndValidation(t *testing.T) {
 		t.Fatalf("expected wikipedia result, got:\n%s", res)
 	}
 
-	// 3. No search results found when all fail
+	// When every backend fails, the result says that nothing was found.
 	allFailTool := &tools.WebSearchTool{
 		Client:             wikiSrv.Client(),
 		DDGHTMLEndpoint:    "http://127.0.0.1:1/fail",
@@ -688,7 +689,7 @@ func TestReadFileTool(t *testing.T) {
 	tool := &tools.ReadFileTool{}
 	ctx := context.Background()
 
-	// 1. Read entire file, without line numbers
+	// The whole file is read without line numbers.
 	res, err := tool.Execute(ctx, `{"path":"`+filePath+`","numbered":false}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -697,7 +698,7 @@ func TestReadFileTool(t *testing.T) {
 		t.Fatalf("unexpected content: %s", res)
 	}
 
-	// 2. Read with offset and limit
+	// An offset and a limit select lines.
 	res, err = tool.Execute(ctx, `{"path":"`+filePath+`","offset":2,"limit":2}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -706,7 +707,7 @@ func TestReadFileTool(t *testing.T) {
 		t.Fatalf("unexpected offset/limit slice: %s", res)
 	}
 
-	// 3. Read with numbered
+	// numbered adds line numbers.
 	res, err = tool.Execute(ctx, `{"path":"`+filePath+`","offset":1,"limit":2,"numbered":true}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -715,13 +716,13 @@ func TestReadFileTool(t *testing.T) {
 		t.Fatalf("unexpected numbered output: %s", res)
 	}
 
-	// 4. Non-existent file
+	// A missing file is an error.
 	_, err = tool.Execute(ctx, `{"path":"nonexistent.txt"}`)
 	if err == nil {
 		t.Fatal("expected error for non-existent file, got nil")
 	}
 
-	// 5. Absolute paths outside the working directory are readable
+	// Absolute paths outside the working directory are readable.
 	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outsideFile, []byte("outside content"), 0644); err != nil {
 		t.Fatal(err)
@@ -731,7 +732,7 @@ func TestReadFileTool(t *testing.T) {
 		t.Fatalf("expected outside file to be readable, got %q, %v", res, err)
 	}
 
-	// 6. Read large file (>500 lines) entirely without limits
+	// A file of more than 500 lines is read whole when no limit is given.
 	var largeSb strings.Builder
 	for i := 1; i <= 800; i++ {
 		largeSb.WriteString(fmt.Sprintf("echo line %d\n", i))
@@ -766,7 +767,7 @@ func TestWriteFileTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(res, "successfully wrote") {
+	if !strings.Contains(res, "wrote") {
 		t.Fatalf("unexpected response: %s", res)
 	}
 
@@ -778,13 +779,14 @@ func TestWriteFileTool(t *testing.T) {
 		t.Fatalf("content mismatch: got %q", string(data))
 	}
 
-	// Absolute paths outside the working directory are writable, parents created
+	// An absolute path outside the working directory can be written, and its parent
+	// directories are created.
 	outsidePath := filepath.Join(t.TempDir(), "deep", "outside.txt")
 	res, err = tool.Execute(ctx, `{"path":"`+outsidePath+`","content":"outside"}`)
 	if err != nil {
 		t.Fatalf("unexpected error writing outside working directory: %v", err)
 	}
-	if !strings.Contains(res, "successfully wrote") {
+	if !strings.Contains(res, "wrote") {
 		t.Fatalf("unexpected response: %s", res)
 	}
 	data, err = os.ReadFile(outsidePath)
@@ -806,18 +808,18 @@ func TestEditFileTool(t *testing.T) {
 	tool := &tools.EditFileTool{}
 	ctx := context.Background()
 
-	// 1. Ambiguous match without replace_all should fail
+	// A match in several places fails without replace_all.
 	_, err := tool.Execute(ctx, `{"path":"`+filePath+`","old_string":"foo","new_string":"qux"}`)
 	if err == nil {
 		t.Fatal("expected error for ambiguous match, got nil")
 	}
 
-	// 2. Surgical single match
+	// A unique match is replaced.
 	res, err := tool.Execute(ctx, `{"path":"`+filePath+`","old_string":"bar foo","new_string":"bar qux"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(res, "successfully replaced") {
+	if !strings.Contains(res, "replaced") {
 		t.Fatalf("unexpected output: %s", res)
 	}
 
@@ -829,12 +831,12 @@ func TestEditFileTool(t *testing.T) {
 		t.Fatalf("unexpected edited content: %q", string(data))
 	}
 
-	// 3. Replace all
+	// replace_all replaces every match.
 	res, err = tool.Execute(ctx, `{"path":"`+filePath+`","old_string":"ba","new_string":"ZZ","replace_all":true}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(res, "successfully replaced") {
+	if !strings.Contains(res, "replaced") {
 		t.Fatalf("unexpected replace_all output: %s", res)
 	}
 	data, err = os.ReadFile(filePath)
@@ -845,18 +847,18 @@ func TestEditFileTool(t *testing.T) {
 		t.Fatalf("unexpected replace_all content: %q", string(data))
 	}
 
-	// 4. Near match with different whitespace returns helpful diagnostic
+	// A near match that differs in whitespace gets an error that says so.
 	wsPath := "whitespace_test.txt"
 	if err := os.WriteFile(wsPath, []byte("\tfunc main() {\n\t\tfmt.Println(\"hello\")\n\t}"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	// Agent queries with spaces instead of tabs
+	// The call uses spaces where the file has tabs.
 	_, err = tool.Execute(ctx, `{"path":"`+wsPath+`","old_string":"  func main() {\n    fmt.Println(\"hello\")\n  }","new_string":"// replaced"}`)
 	if err == nil || !strings.Contains(err.Error(), "near match exists with different whitespace") {
 		t.Fatalf("expected whitespace near-match diagnostic, got %v", err)
 	}
 
-	// 5. Files outside the working directory are editable by absolute path
+	// A file outside the working directory can be edited by its absolute path.
 	outsidePath := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outsidePath, []byte("alpha beta"), 0644); err != nil {
 		t.Fatal(err)
@@ -894,7 +896,7 @@ func TestListFilesTool(t *testing.T) {
 	tool := &tools.ListFilesTool{}
 	ctx := context.Background()
 
-	// 1. Without .gitignore: only .git is excluded, .DS_Store and app.min.js are NOT excluded
+	// Without a .gitignore only .git is left out; .DS_Store and app.min.js are listed.
 	res, err := tool.Execute(ctx, `{"path":"."}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -913,7 +915,7 @@ func TestListFilesTool(t *testing.T) {
 		t.Fatalf("app.min.js should NOT be ignored without gitignore, got: %s", res)
 	}
 
-	// 2. With .gitignore: respects ignore rules and negation
+	// With a .gitignore, its rules and negations apply.
 	gitignoreContent := strings.Join([]string{
 		"# Comment",
 		".DS_Store",
@@ -951,7 +953,7 @@ func TestListFilesTool(t *testing.T) {
 		t.Fatalf("ignored_folder should be ignored by .gitignore, got: %s", res)
 	}
 
-	// 3. Subdirectory .gitignore overrides
+	// A .gitignore in a subdirectory overrides the root's rules.
 	if err := os.MkdirAll(filepath.Join("src", "sub"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -970,8 +972,8 @@ func TestListFilesTool(t *testing.T) {
 		t.Fatalf("sub.min.js should be unignored by sub/.gitignore, got: %s", res)
 	}
 
-	// 4. Directories outside the working directory are listable, entries stay
-	// relative to the requested directory, and its own .gitignore is honored.
+	// A directory outside the working directory can be listed: its entries are relative to
+	// it, and its own .gitignore is honoured.
 	outsideDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(outsideDir, "pkg"), 0755); err != nil {
 		t.Fatal(err)
@@ -1005,7 +1007,7 @@ func TestRunCommandTool(t *testing.T) {
 	tool := &tools.RunCommandTool{}
 	ctx := context.Background()
 
-	// 1. Basic command execution
+	// A simple command runs.
 	res, err := tool.Execute(ctx, `{"command":"echo hello world"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1014,7 +1016,7 @@ func TestRunCommandTool(t *testing.T) {
 		t.Fatalf("unexpected output: %s", res)
 	}
 
-	// 2. Chained pipeline and commands
+	// A pipeline runs.
 	res, err = tool.Execute(ctx, `{"command":"echo apple | grep apple"}`)
 	if err != nil {
 		t.Fatalf("unexpected error with pipe: %v", err)
@@ -1023,7 +1025,7 @@ func TestRunCommandTool(t *testing.T) {
 		t.Fatalf("expected apple in output, got: %s", res)
 	}
 
-	// 3. Execution executes in working directory
+	// The command runs in the working directory.
 	res, err = tool.Execute(ctx, `{"command":"pwd"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1032,7 +1034,7 @@ func TestRunCommandTool(t *testing.T) {
 		t.Fatalf("expected pwd to contain %s, got: %s", tmpDir, res)
 	}
 
-	// 3b. workdir runs the command in another directory
+	// workdir runs the command in another directory.
 	otherDir := t.TempDir()
 	res, err = tool.Execute(ctx, `{"command":"pwd","workdir":"`+otherDir+`"}`)
 	if err != nil {
@@ -1042,7 +1044,7 @@ func TestRunCommandTool(t *testing.T) {
 		t.Fatalf("expected pwd to contain workdir %s, got: %s", otherDir, res)
 	}
 
-	// 3c. Invalid workdir (missing, or a regular file) is an error
+	// A workdir that is missing or is a regular file is an error.
 	if _, err := tool.Execute(ctx, `{"command":"pwd","workdir":"`+filepath.Join(tmpDir, "missing")+`"}`); err == nil {
 		t.Fatal("expected error for missing workdir")
 	}
@@ -1054,7 +1056,7 @@ func TestRunCommandTool(t *testing.T) {
 		t.Fatal("expected error when workdir is a file")
 	}
 
-	// 4. Command with exit code failure returns error in output
+	// A command that exits with a code reports it in the output.
 	res, err = tool.Execute(ctx, `{"command":"exit 42"}`)
 	if err != nil {
 		t.Fatalf("unexpected tool error on non-zero exit: %v", err)
@@ -1126,7 +1128,7 @@ func TestFetchURLTool(t *testing.T) {
 	tool := &tools.FetchURLTool{Client: ts.Client()}
 	ctx := context.Background()
 
-	// 1. HTML conversion
+	// HTML is converted to text.
 	res, err := tool.Execute(ctx, fmt.Sprintf(`{"url": "%s/html"}`, ts.URL))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1138,7 +1140,7 @@ func TestFetchURLTool(t *testing.T) {
 		t.Errorf("expected converted markdown headings and links, got:\n%s", res)
 	}
 
-	// 2. Binary detection and helpful curl suggestion
+	// A binary response is named as such, with a curl command to download it.
 	res, err = tool.Execute(ctx, fmt.Sprintf(`{"url": "%s/binary"}`, ts.URL))
 	if err != nil {
 		t.Fatalf("unexpected error on binary: %v", err)
@@ -1147,7 +1149,7 @@ func TestFetchURLTool(t *testing.T) {
 		t.Errorf("expected binary notification with curl command, got:\n%s", res)
 	}
 
-	// 3. Max lines truncation
+	// max_lines cuts the text.
 	res, err = tool.Execute(ctx, fmt.Sprintf(`{"url": "%s/long", "max_lines": 5}`, ts.URL))
 	if err != nil {
 		t.Fatalf("unexpected error on long text: %v", err)

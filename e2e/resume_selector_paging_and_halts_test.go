@@ -19,8 +19,8 @@ func topics(n int) []string {
 	return names
 }
 
-// writeConversations writes a session directory holding one empty conversation per name, the
-// last one active.
+// writeConversations writes a session directory with one empty conversation per name, the last
+// one active.
 func writeConversations(t *testing.T, e *env, names []string) {
 	t.Helper()
 	n := len(names)
@@ -233,10 +233,9 @@ func TestEscDuringToolCallOutputKeepsPromptUsable(t *testing.T) {
 	s.Quit()
 }
 
-// TestResumeSelectorSanitizesConversationNames lists conversations whose names, edited
-// into the session file or written by a model, hold a Tab, a newline, escape sequences and
-// more text than fits. Each item stays on one row, the escapes do nothing, and the menu
-// redraws in place.
+// TestResumeSelectorSanitizesConversationNames lists conversations whose names, edited into the
+// session file or written by a model, contain a Tab, a newline, escape sequences and more text
+// than fits. Each item stays on one row, the escapes do nothing, and the menu redraws in place.
 func TestResumeSelectorSanitizesConversationNames(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

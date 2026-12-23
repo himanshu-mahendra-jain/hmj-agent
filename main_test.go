@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,19 +12,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"hmj-agent/v2/internal/chat"
 	"hmj-agent/v2/internal/config"
 	"hmj-agent/v2/internal/session"
+	"hmj-agent/v2/internal/terminal"
 	"hmj-agent/v2/internal/terminal/theme"
 	"hmj-agent/v2/internal/tools"
 )
 
 func TestRunFlags(t *testing.T) {
-	// Test version flags
+	// Both spellings of the version flag print the version and exit 0.
 	for _, flag := range []string{"--version", "-v"} {
 		var stdout, stderr bytes.Buffer
 		code := run([]string{flag}, strings.NewReader(""), &stdout, &stderr)
@@ -35,7 +40,7 @@ func TestRunFlags(t *testing.T) {
 		}
 	}
 
-	// Test help / shortcuts flags
+	// Both spellings of the help flag exit 0.
 	for _, flag := range []string{"--help", "-h"} {
 		var stdout, stderr bytes.Buffer
 		code := run([]string{flag}, strings.NewReader(""), &stdout, &stderr)
@@ -56,12 +61,12 @@ func TestRunFlags(t *testing.T) {
 		}
 	}
 
-	// Test accessible and no-color flags
+	// The display flags take effect even when the run then stops because there is no config.
 	theme.SetAccessibility(false)
 	theme.SetEnabled(true)
 
 	var stdout, stderr bytes.Buffer
-	// Invalid config path by pointing HOME to tempdir
+	// HOME is an empty directory, so the run finds no config and exits 1.
 	tmpHome := t.TempDir()
 	t.Setenv("HOME", tmpHome)
 
@@ -86,7 +91,7 @@ func TestRunConfigValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Config with syntax error
+	// A config with a syntax error stops the run.
 	badConfig := filepath.Join(configDir, "config.json")
 	if err := os.WriteFile(badConfig, []byte("{invalid-json"), 0600); err != nil {
 		t.Fatal(err)
@@ -97,7 +102,7 @@ func TestRunConfigValidation(t *testing.T) {
 		t.Fatalf("expected exit code 1 on bad json, got %d", code)
 	}
 
-	// 2. Config with 0 providers
+	// A config without providers stops the run and says so.
 	if err := os.WriteFile(badConfig, []byte(`{"providers":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +115,7 @@ func TestRunConfigValidation(t *testing.T) {
 		t.Fatalf("expected 'no providers configured' in stderr, got %q", stderr.String())
 	}
 
-	// 3. Config with provider but invalid default model
+	// A provider without models leaves no default model, which stops the run.
 	noModelConfig := `{
 		"providers": {
 			"prov1": {
@@ -128,7 +133,7 @@ func TestRunConfigValidation(t *testing.T) {
 		t.Fatalf("expected exit code 1 when no models available, got %d", code)
 	}
 
-	// 4. Valid config with immediate EOF on stdin
+	// A valid config and input that ends at once make a clean exit.
 	validConfig := `{
 		"accessibility": true,
 		"providers": {
@@ -146,7 +151,6 @@ func TestRunConfigValidation(t *testing.T) {
 	}
 	stderr.Reset()
 	stdout.Reset()
-	// Pass an EOF reader
 	code = run(nil, strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit code 0 on clean EOF, got %d (stderr: %s)", code, stderr.String())
@@ -184,7 +188,7 @@ func TestRunInteractiveShortcuts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Feed shortcut commands and prompts
+	// Each run below reads one command or prompt and must exit 0.
 	inputs := "/shortcuts\n"
 	var stdout, stderr bytes.Buffer
 	code := run(nil, strings.NewReader(inputs), &stdout, &stderr)
@@ -192,7 +196,6 @@ func TestRunInteractiveShortcuts(t *testing.T) {
 		t.Fatalf("expected exit code 0 on shortcut inputs, got %d", code)
 	}
 
-	// Test action shortcuts: /new, prompt
 	inputs = "/new\n"
 	code = run(nil, strings.NewReader(inputs), &stdout, &stderr)
 	if code != 0 {
@@ -205,14 +208,13 @@ func TestRunInteractiveShortcuts(t *testing.T) {
 		t.Fatalf("expected exit code 0 on hello, got %d", code)
 	}
 
-	// Test history command when history has messages
+	// /history runs after a prompt has been sent, so the conversation has messages to list.
 	inputs = "/history\n"
 	code = run(nil, strings.NewReader(inputs), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit code 0 on /history, got %d", code)
 	}
 
-	// Test /resume and /models commands
 	inputs = "/resume\n\n"
 	code = run(nil, strings.NewReader(inputs), &stdout, &stderr)
 	if code != 0 {
@@ -225,14 +227,13 @@ func TestRunInteractiveShortcuts(t *testing.T) {
 		t.Fatalf("expected exit code 0 on /models, got %d", code)
 	}
 
-	// Test /health command
 	inputs = "/health\n"
 	code = run(nil, strings.NewReader(inputs), &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit code 0 on /health, got %d", code)
 	}
 
-	// Test control key action shortcuts: \x0e (new), \x19 (history), \x0f (models), \x12 (resume)
+	// The control keys are Ctrl+N (new), Ctrl+Y (history), Ctrl+O (models) and Ctrl+R (resume).
 	for _, act := range []string{"\x0e\n", "\x19\n\n", "\x0f\n\n", "\x12\n\n"} {
 		code = run(nil, strings.NewReader(act), &stdout, &stderr)
 		if code != 0 {
@@ -283,8 +284,8 @@ func TestRunHealthFlag(t *testing.T) {
 	}
 }
 
-// applyDisplayConfig: an explicit flag wins over the config, and a reload can switch a mode
-// off again when neither the flag nor the config asks for it.
+// A flag overrides the config, and a reload can switch a mode off again when neither the flag nor
+// the config asks for it.
 func TestDisplayModePrecedence(t *testing.T) {
 	defer theme.SetAccessibility(false)
 	defer theme.SetHighContrast(false)
@@ -313,7 +314,7 @@ func TestDisplayModePrecedence(t *testing.T) {
 		})
 	}
 
-	// A reload that drops the config keys switches the modes back off, unless a flag holds them.
+	// A reload without the config keys switches the modes back off, unless a flag sets them.
 	applyDisplayConfig(forcedFlags{}, config.Config{})
 	if theme.Accessibility() || theme.HighContrast() {
 		t.Error("reload without flags or config should turn both modes off")
@@ -321,6 +322,93 @@ func TestDisplayModePrecedence(t *testing.T) {
 	applyDisplayConfig(forcedFlags{highContrast: true}, config.Config{})
 	if !theme.HighContrast() {
 		t.Error("--high-contrast flag must survive a reload that drops the config key")
+	}
+}
+
+// The light-background mode follows the same rules as the other display modes: the config
+// turns it on, a reload without the key turns it off, and the flag keeps it on across reloads.
+func TestLightBackgroundFlagAndConfig(t *testing.T) {
+	defer theme.SetLightBackground(false)
+	t.Setenv("LIGHT_BACKGROUND", "")
+
+	applyDisplayConfig(forcedFlags{}, config.Config{LightBackground: true})
+	if !theme.LightBackground() {
+		t.Error(`"lightBackground": true in the config did not turn the mode on`)
+	}
+	applyDisplayConfig(forcedFlags{}, config.Config{})
+	if theme.LightBackground() {
+		t.Error("a reload without the config key left the mode on")
+	}
+
+	var stderr bytes.Buffer
+	forced, code, exit := applyFlags([]string{"--light-background"}, io.Discard, &stderr)
+	if exit || code != 0 {
+		t.Fatalf("applyFlags exit=%v code=%d, want to continue", exit, code)
+	}
+	if !forced.lightBackground || !theme.LightBackground() {
+		t.Errorf("--light-background not applied: forced=%+v LightBackground=%v", forced, theme.LightBackground())
+	}
+	applyDisplayConfig(forced, config.Config{})
+	if !theme.LightBackground() {
+		t.Error("--light-background must survive a reload that drops the config key")
+	}
+}
+
+// TestFlagsAreReadBeforeAnyActs checks that a flag counts wherever it stands, and that an unknown
+// argument runs nothing, also after a flag that would.
+func TestFlagsAreReadBeforeAnyActs(t *testing.T) {
+	defer theme.SetAccessibility(false)
+	var stdout, stderr bytes.Buffer
+	if _, code, exit := applyFlags([]string{"--version", "--bogus"}, &stdout, &stderr); !exit || code != 2 {
+		t.Errorf("exit=%v code=%d, want the unknown argument refused with 2", exit, code)
+	}
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), `"--bogus"`) {
+		t.Errorf("stdout %q, stderr %q; want only the refusal", stdout.String(), stderr.String())
+	}
+
+	forced, code, exit := applyFlags([]string{"--help", "--accessible"}, &stdout, &stderr)
+	if !exit || code != 0 || !forced.accessible || !theme.Accessibility() {
+		t.Errorf("exit=%v code=%d forced=%+v, want help in accessibility mode", exit, code, forced)
+	}
+	if out := stdout.String(); !strings.Contains(out, "HMJ Agent") || !strings.Contains(out, "/resume") {
+		t.Errorf("--help did not write the shortcuts to stdout: %q", out)
+	}
+}
+
+// TestHealthRespectsStrictAndDisplayConfig checks that --health --strict refuses an insecure
+// config before anything is sent, and that the report uses the config's display modes.
+func TestHealthRespectsStrictAndDisplayConfig(t *testing.T) {
+	defer theme.SetAccessibility(false)
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {}\n\n")
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := fmt.Sprintf(`{"accessibility":true,"providers":{"p":{"baseUrl":%q,"api":"responses","apiKey":"literal-key","models":[{"id":"m"}]}}}`, server.URL)
+	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil { // readable by others: a security warning
+		t.Fatal(err)
+	}
+	t.Setenv("HMJ_CONFIG", path)
+
+	var stdout, stderr bytes.Buffer
+	if _, code, _ := applyFlags([]string{"--health", "--strict"}, &stdout, &stderr); code != 1 || requests != 0 {
+		t.Errorf("code %d after %d requests, want 1 and none", code, requests)
+	}
+	if !strings.Contains(stderr.String(), "rejected by --strict") {
+		t.Errorf("stderr = %q, want the refusal", stderr.String())
+	}
+
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runHealth(forcedFlags{}, &stdout, &stderr); code != 0 {
+		t.Errorf("code = %d, stderr %q", code, stderr.String())
+	}
+	if !theme.Accessibility() || strings.Contains(stdout.String(), "│") {
+		t.Errorf("the report ignores the config's accessibility mode:\n%s", stdout.String())
 	}
 }
 
@@ -397,7 +485,6 @@ func newReloadApp(t *testing.T, forced forcedFlags) *app {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.stampConfigLoaded()
 	return a
 }
 
@@ -411,13 +498,25 @@ func writeReloadConfig(t *testing.T, path, provider, model, extra string) {
 // captureStderr returns what fn writes to os.Stderr.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	return captureFile(t, &os.Stderr, fn)
+}
+
+// captureStdout returns what fn writes to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	return captureFile(t, &os.Stdout, fn)
+}
+
+// captureFile returns what fn writes to *stream, which is os.Stdout or os.Stderr.
+func captureFile(t *testing.T, stream **os.File, fn func()) string {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "captured")
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := os.Stderr
-	os.Stderr = f
-	defer func() { os.Stderr = old; f.Close() }()
+	old := *stream
+	*stream = f
+	defer func() { *stream = old; f.Close() }()
 	fn()
 	b, _ := os.ReadFile(f.Name())
 	return string(b)
@@ -435,6 +534,9 @@ func TestReloadConfigUnchangedFileIsSkipped(t *testing.T) {
 	a := newReloadApp(t, forcedFlags{})
 	// Same size and modification time but different content: only the stamp is consulted.
 	stat, _ := os.Stat(a.configPath)
+	if !a.cfgModTime.Equal(stat.ModTime()) || a.cfgSize != stat.Size() {
+		t.Fatalf("loading the app did not record the config file: %v/%d vs %v/%d", a.cfgModTime, a.cfgSize, stat.ModTime(), stat.Size())
+	}
 	writeReloadConfig(t, a.configPath, "omega", "m1", "")
 	if err := os.Chtimes(a.configPath, stat.ModTime(), stat.ModTime()); err != nil {
 		t.Fatal(err)
@@ -547,7 +649,7 @@ func TestRunHealthMissingConfigCreatesStarter(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("HMJ_CONFIG", "")
 	var stdout, stderr bytes.Buffer
-	if code := runHealth(&stdout, &stderr); code != 1 {
+	if code := runHealth(forcedFlags{}, &stdout, &stderr); code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	path := filepath.Join(home, ".hmj", "config.json")
@@ -575,6 +677,41 @@ func TestRunHealthMissingConfigCreatesStarter(t *testing.T) {
 	}
 }
 
+// TestRunHealthFailsWhenAModelFails checks that --health exits 1 when one of two models fails,
+// after printing the whole report, so a script can tell a working setup from a broken one.
+func TestRunHealthFailsWhenAModelFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if strings.Contains(string(body), `"broken"`) {
+			http.Error(w, `{"error":{"message":"out of credits"}}`, http.StatusPaymentRequired)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"delta\":\"1\"}\n\n")
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := fmt.Sprintf(`{"providers":{"prov1":{"baseUrl":%q,"api":"responses","apiKey":"k","models":[{"id":"works"},{"id":"broken"}]}}}`, server.URL)
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HMJ_CONFIG", path)
+
+	var stdout, stderr bytes.Buffer
+	if code := runHealth(forcedFlags{}, &stdout, &stderr); code != 1 {
+		t.Errorf("exit code = %d, want 1 when a model fails", code)
+	}
+	if !strings.Contains(stdout.String(), "1/2 models healthy") || !strings.Contains(stdout.String(), "out of credits") {
+		t.Errorf("stdout = %q, want the report with both models", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty: the report already names the failure", stderr.String())
+	}
+}
+
 func TestRunHealthHealthyProvider(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -589,7 +726,7 @@ func TestRunHealthHealthyProvider(t *testing.T) {
 	t.Setenv("HMJ_CONFIG", path)
 
 	var stdout, stderr bytes.Buffer
-	if code := runHealth(&stdout, &stderr); code != 0 {
+	if code := runHealth(forcedFlags{}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "Health Check") || !strings.Contains(stdout.String(), "m1") {
@@ -600,8 +737,33 @@ func TestRunHealthHealthyProvider(t *testing.T) {
 	}
 }
 
-// A save that keeps failing (e.g. a read-only filesystem) is reported once, not on
-// every turn; recovery is announced; the failed save leaves no temp file behind.
+// TestPromptHistoryHoldsOnlyTypedPrompts checks what the up arrow recalls from a conversation:
+// the prompts the user typed, without the job notices hmj put before one, and none of the
+// user messages hmj wrote for the model.
+func TestPromptHistoryHoldsOnlyTypedPrompts(t *testing.T) {
+	saved := terminal.GetPromptHistory()
+	t.Cleanup(func() { terminal.SetPromptHistory(saved) })
+	notice := "[background job 5 finished: exit 0 after 45s: make test]\nok\n[its output is in /s/jobs/job5.log]"
+	conv := &session.Conversation{Messages: []chat.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "an answer"},
+		{Role: "user", Content: notice},
+		{Role: "user", Content: notice + "\n\nsecond"},
+		{Role: "user", Content: session.ContinueAfterCompaction},
+	}}
+	syncPromptHistory(conv)
+	if got := terminal.GetPromptHistory(); !slices.Equal(got, []string{"first", "second"}) {
+		t.Errorf("prompt history = %q, want the two typed prompts", got)
+	}
+	syncPromptHistory(nil)
+	if got := terminal.GetPromptHistory(); len(got) != 0 {
+		t.Errorf("prompt history without a conversation = %q", got)
+	}
+}
+
+// A save that keeps failing (e.g. on a read-only filesystem) is reported once and not on every
+// turn. Recovery is announced, and the failed save leaves no temporary file behind.
 func TestSaveSessionReportsPersistentFailureOnce(t *testing.T) {
 	a := newReloadApp(t, forcedFlags{})
 	dir := t.TempDir()
@@ -639,8 +801,8 @@ func TestSaveSessionReportsPersistentFailureOnce(t *testing.T) {
 	}
 }
 
-// A world-readable config holding a literal key, or a key sent over plain HTTP to another
-// host, is warned about at startup and rejected with --strict, also on reload.
+// A world-readable config with a literal key, or a key sent over plain HTTP to another host, is
+// warned about at startup and rejected with --strict, also on reload.
 func TestConfigSecurityWarningsAndStrict(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv("HMJ_CONFIG", path)
@@ -674,7 +836,6 @@ func TestConfigSecurityWarningsAndStrict(t *testing.T) {
 		t.Fatalf("secure config: err = %v, stderr = %q", err, out)
 	}
 	defer a.cancel()
-	a.stampConfigLoaded()
 
 	write("http://other.example.com/v1", 0o600)
 	bumpMTime(t, path)
@@ -684,7 +845,7 @@ func TestConfigSecurityWarningsAndStrict(t *testing.T) {
 	}
 }
 
-// The audit log and backups live next to the config; HMJ_AUDIT_LOG=off turns the log off.
+// The audit log and backups are kept next to the config. HMJ_AUDIT_LOG=off turns the log off.
 func TestOpenAuditTrail(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HMJ_CONFIG", filepath.Join(dir, "config.json"))
@@ -735,10 +896,10 @@ func TestErrorsCarryContext(t *testing.T) {
 }
 
 // TestWaitForTurnRefusesWhileTurnRuns checks that shutdown does not take the busy slot, and so does
-// not save the session, while a turn still holds it past the grace period.
+// not save the session, while a turn still occupies it past the grace period.
 func TestWaitForTurnRefusesWhileTurnRuns(t *testing.T) {
 	a := &app{busy: make(chan struct{}, 1)}
-	a.busy <- struct{}{} // a running turn holds the slot
+	a.busy <- struct{}{} // a running turn occupies the slot
 
 	if a.waitForTurn(10 * time.Millisecond) {
 		t.Fatal("waitForTurn must report false while the turn holds the slot")
@@ -761,7 +922,7 @@ func TestSecondSignalExitsAtOnce(t *testing.T) {
 	if os.Getenv(secondSignalHelperEnv) == "1" {
 		ctx, cancel := context.WithCancel(context.Background())
 		a := &app{ctx: ctx, cancel: cancel, busy: make(chan struct{}, 1)}
-		a.busy <- struct{}{} // a turn that never stops holds the slot
+		a.busy <- struct{}{} // a turn that never stops occupies the slot
 		a.installSignalHandler()
 		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 			os.Exit(3)
@@ -829,5 +990,74 @@ func TestSignalDuringExitWaitsForIt(t *testing.T) {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("the signal's shutdown ended the process during the normal exit: %v\nstderr: %s", err, stderr.String())
+	}
+}
+
+// TestTurnUsesAConfiguredModelAfterAReload checks that a prompt sent after the config lost the
+// model shown with it goes to the new default model, for a removed provider and a removed model,
+// and that a config left without models is not used.
+func TestTurnUsesAConfiguredModelAfterAReload(t *testing.T) {
+	var mu sync.Mutex
+	var models []string // the model of each request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		models = append(models, body.Model)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	configOf := func(provider, models string) string {
+		return fmt.Sprintf(`{"providers":{%q:{"baseUrl":%q,"apiKey":"k","api":"completions","models":[%s]}}}`, provider, srv.URL, models)
+	}
+	for _, tc := range []struct {
+		name, config string
+		want         config.ModelRef
+		notice       bool
+	}{
+		{"provider removed", configOf("beta", `{"id":"m2"}`), config.ModelRef{Provider: "beta", Model: "m2"}, true},
+		{"model removed", configOf("alpha", `{"id":"m3"}`), config.ModelRef{Provider: "alpha", Model: "m3"}, true},
+		{"no models left", configOf("alpha", ``), config.ModelRef{Provider: "alpha", Model: "m1"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newReloadApp(t, forcedFlags{})
+			defer a.cancel()
+			write := func(content string) {
+				t.Helper()
+				if err := os.WriteFile(a.configPath, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				bumpMTime(t, a.configPath)
+			}
+			write(configOf("alpha", `{"id":"m1"}`))
+			captureStderr(t, a.reloadConfig)
+			a.sm = session.LoadSessionManager("", a.modelRef)
+			conv := a.sm.Active()
+
+			mu.Lock()
+			models = nil
+			mu.Unlock()
+			write(tc.config + "\n") // another size, as the modification time may be the same
+			var out string
+			captureStderr(t, func() { out = captureStdout(t, func() { a.runTurn(conv, "hi") }) })
+			if conv.Model != tc.want || a.sm.DefaultModel != tc.want {
+				t.Errorf("model = %+v, default = %+v; want %+v", conv.Model, a.sm.DefaultModel, tc.want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(models) == 0 || models[0] != tc.want.Model {
+				t.Errorf("requests went to %q, want %s", models, tc.want.Model)
+			}
+			if strings.Contains(out, "no longer in the config") != tc.notice {
+				t.Errorf("output %q; want a notice of the change: %v", out, tc.notice)
+			}
+		})
 	}
 }

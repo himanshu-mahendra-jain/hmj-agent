@@ -34,10 +34,16 @@ func TestConfigRejectsUnknownAPI(t *testing.T) {
 }
 
 func TestWorkspaceHashedSessionPath(t *testing.T) {
-	dir1 := t.TempDir()
-	dir2 := t.TempDir()
+	// Each has its own .git, so that a .git in a directory above both does not make them one
+	// project.
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	for _, dir := range []string{dir1, dir2} {
+		if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	// Clear HMJ_SESSIONS so default hashing applies
+	// HMJ_SESSIONS is cleared so that the directory is derived from the project root.
 	t.Setenv("HMJ_SESSIONS", "")
 
 	t.Chdir(dir1)
@@ -58,7 +64,7 @@ func TestWorkspaceHashedSessionPath(t *testing.T) {
 		t.Errorf("expected different session paths for different directories, but got identical: %s", path1)
 	}
 
-	// Verify HMJ_SESSIONS override
+	// HMJ_SESSIONS overrides the project directory.
 	customPath := filepath.Join(dir1, "custom")
 	t.Setenv("HMJ_SESSIONS", customPath)
 	if got := config.DefaultSessionDir(); got != customPath {
@@ -67,9 +73,8 @@ func TestWorkspaceHashedSessionPath(t *testing.T) {
 }
 
 func TestWorktreeGitFileDetected(t *testing.T) {
-	// Create mock git worktree structure:
-	// worktreeDir/.git (a regular file, not a directory)
-	// worktreeDir/subdir
+	// In a git worktree, .git is a regular file and not a directory. The test builds
+	// worktreeDir/.git as a file and worktreeDir/subdir.
 	worktreeDir := t.TempDir()
 	gitFilePath := filepath.Join(worktreeDir, ".git")
 	if err := os.WriteFile(gitFilePath, []byte("gitdir: /path/to/main/repo/.git/worktrees/wt\n"), 0o644); err != nil {
@@ -85,14 +90,16 @@ func TestWorktreeGitFileDetected(t *testing.T) {
 	t.Chdir(subDir)
 
 	sessPath := config.DefaultSessionDir()
-	// Should identify worktreeDir as the project root and produce a valid path
+	// The session path must name worktreeDir, the project root, although the working
+	// directory is its subdirectory.
 	if !strings.Contains(sessPath, filepath.Base(worktreeDir)) {
 		t.Errorf("expected worktree root %q to be detected from subdir, got %q", filepath.Base(worktreeDir), sessPath)
 	}
 }
 
-func TestComprehensiveConfigResolution(t *testing.T) {
-	// 1. ResolveAPIKey
+func TestResolveKeyDisplayNameAndFindModel(t *testing.T) {
+	// ResolveAPIKey reads a $NAME value from the environment and returns any other value as
+	// it is.
 	t.Setenv("TEST_AGENT_KEY", "secret-token-xyz")
 	if got := config.ResolveAPIKey("$TEST_AGENT_KEY"); got != "secret-token-xyz" {
 		t.Fatalf("expected 'secret-token-xyz', got %q", got)
@@ -101,7 +108,7 @@ func TestComprehensiveConfigResolution(t *testing.T) {
 		t.Fatalf("expected 'plain-literal-key', got %q", got)
 	}
 
-	// 2. Model.DisplayName
+	// DisplayName is the name when one is set, and the ID otherwise.
 	m1 := config.Model{ID: "m1", Name: "Model 1"}
 	if m1.DisplayName() != "Model 1" {
 		t.Fatalf("expected 'Model 1', got %q", m1.DisplayName())
@@ -111,7 +118,7 @@ func TestComprehensiveConfigResolution(t *testing.T) {
 		t.Fatalf("expected 'm2', got %q", m2.DisplayName())
 	}
 
-	// 3. FindModel ambiguous and errors
+	// FindModel refuses a query that matches several models or none.
 	cfg := config.Config{
 		Providers: map[string]config.Provider{
 			"p1": {
@@ -130,13 +137,13 @@ func TestComprehensiveConfigResolution(t *testing.T) {
 		},
 	}
 
-	// Ambiguous ID match across providers
+	// gemini-flash is the ID of a model in both providers.
 	_, err := cfg.FindModel("gemini-flash")
 	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("expected ambiguous error for gemini-flash, got %v", err)
 	}
 
-	// Empty models
+	// A config without models has no model to find and no default.
 	emptyCfg := config.Config{}
 	_, err = emptyCfg.FindModel("any")
 	if err == nil {
@@ -281,5 +288,22 @@ func TestConfigHighContrastField(t *testing.T) {
 	}
 	if !cfg.HighContrast {
 		t.Errorf("expected cfg.HighContrast to be true")
+	}
+}
+
+// The config loader refuses keys it does not know, so this also checks that lightBackground
+// is one it knows.
+func TestConfigLightBackgroundField(t *testing.T) {
+	cfgFile := filepath.Join(t.TempDir(), "config.json")
+	cfgJSON := `{"lightBackground": true, "providers": {"p1": {"baseUrl": "https://api.example.com", "models": [{"id": "m1"}]}}}`
+	if err := os.WriteFile(cfgFile, []byte(cfgJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(cfgFile)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if !cfg.LightBackground {
+		t.Error("expected cfg.LightBackground to be true")
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"hmj-agent/v2/internal/config"
@@ -34,6 +36,9 @@ type protocolMemory struct {
 	defaults map[string]error
 	// keyMu serialises detection per base URL, so models of one provider probe it once.
 	keyMu map[string]*sync.Mutex
+	// announceMu makes the calls to OnProtocolDetected one at a time, because a health check
+	// detects the protocols of several providers at once.
+	announceMu sync.Mutex
 }
 
 // protocolMemoryInit guards lazy creation of Client.protocols.
@@ -209,34 +214,39 @@ func errorShape(body []byte) string {
 	return "openai"
 }
 
-// isJSONNumber reports whether raw holds a JSON number.
+// isJSONNumber reports whether raw is a JSON number.
 func isJSONNumber(raw jsontext.Value) bool {
 	s := strings.TrimSpace(string(raw))
 	return s != "" && (s[0] == '-' || (s[0] >= '0' && s[0] <= '9'))
 }
 
 // probeRoute sends the empty-body probe to one candidate and classifies the answer. The
-// returned error is set only for transport failures and cancellation.
-func (c *Client) probeRoute(ctx context.Context, cand probeCandidate, apiKey string) (probeOutcome, int, error) {
+// returned error is set only for transport failures and cancellation; connected then tells
+// whether the request got a connection to the host before it failed.
+func (c *Client) probeRoute(ctx context.Context, cand probeCandidate, apiKey string) (outcome probeOutcome, status int, connected bool, err error) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
+	var gotConn atomic.Bool
+	pctx = httptrace.WithClientTrace(pctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(pctx, http.MethodPost, cand.url, strings.NewReader("{}"))
 	if err != nil {
-		return probeUnknown, 0, err
+		return probeUnknown, 0, false, err
 	}
 	setProbeHeaders(req, cand.api, apiKey)
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return probeUnknown, 0, err
+		return probeUnknown, 0, gotConn.Load(), err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeBodyBytes))
 	if err != nil {
-		return probeUnknown, resp.StatusCode, err
+		return probeUnknown, resp.StatusCode, true, err
 	}
-	return classifyProbe(cand.api, resp.StatusCode, resp.Header.Get("Content-Type"), body), resp.StatusCode, nil
+	return classifyProbe(cand.api, resp.StatusCode, resp.Header.Get("Content-Type"), body), resp.StatusCode, true, nil
 }
 
 // DetectWireAPI resolves the protocol for a provider. An explicit "api" or a base-URL rule
@@ -249,6 +259,9 @@ func (c *Client) probeRoute(ctx context.Context, cand probeCandidate, apiKey str
 // remembers the result for this process. When every probe was refused with 401 or 403 and no
 // recognisable body, the error says the auth failed and the protocol is unknown; the caller
 // still gets responses.
+//
+// An endpoint that answers no probe at all, as a local server that is not running yet, also
+// gets responses, but nothing is remembered: the next call probes again.
 func (c *Client) DetectWireAPI(ctx context.Context, providerName string, provider config.Provider) (api, source string, err error) {
 	api, source = provider.WireAPISource()
 	if source != config.SourceDefault {
@@ -274,28 +287,42 @@ func (c *Client) DetectWireAPI(ctx context.Context, providerName string, provide
 	}
 
 	apiKey := config.ResolveAPIKey(provider.APIKey)
-	sawAuth := false
+	sawAuth, answered := false, false
 	for _, cand := range probeCandidates(provider.BaseURL) {
-		outcome, status, probeErr := c.probeRoute(ctx, cand, apiKey)
+		outcome, status, connected, probeErr := c.probeRoute(ctx, cand, apiKey)
 		logging.L().Debug("protocol probe", "provider", providerName, "api", cand.api, "status", status, "outcome", outcome)
 		if err := ctx.Err(); err != nil {
 			return config.APIResponses, config.SourceDefault, err
 		}
 		if probeErr != nil {
+			if !connected {
+				// The host could not be reached. The other routes are on the same host, and
+				// each would wait out its timeout to find the same.
+				break
+			}
 			continue
 		}
+		answered = true
 		switch outcome {
 		case probeMatch:
 			pm.store(key, cand.api)
 			logging.L().Info("protocol detected", "provider", providerName, "api", cand.api)
 			saved := c.saveDetectedAPI(providerName, cand.api)
 			if c.OnProtocolDetected != nil {
+				pm.announceMu.Lock()
 				c.OnProtocolDetected(providerName, cand.api, saved)
+				pm.announceMu.Unlock()
 			}
 			return cand.api, SourceProbed, nil
 		case probeAuth:
 			sawAuth = true
 		}
+	}
+	if !answered {
+		// No reply says nothing about the protocol. Remembering responses here would keep a
+		// server that starts later on the wrong protocol until hmj is restarted.
+		logging.L().Info("protocol not detected, the endpoint did not answer; using responses for this request", "provider", providerName)
+		return config.APIResponses, config.SourceDefault, nil
 	}
 	if sawAuth {
 		err = fmt.Errorf("%s: auth failed, protocol unknown (HTTP 401/403 with no recognisable body)", providerName)

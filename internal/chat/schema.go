@@ -3,6 +3,7 @@ package chat
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"maps"
 	"slices"
 )
@@ -20,6 +21,77 @@ type Schema map[string]any
 // MarshalJSONTo writes the schema with each object's properties in their PropertyOrder.
 func (s Schema) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return writeSchemaValue(enc, map[string]any(s))
+}
+
+// UnmarshalJSONFrom reads a schema MarshalJSONTo wrote and sets each object's PropertyOrder to the
+// order its properties come in, so the schema is written again exactly as it was read.
+func (s *Schema) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	v, err := readSchemaValue(dec)
+	if err != nil {
+		return err
+	}
+	switch v := v.(type) {
+	case nil:
+		*s = nil
+	case map[string]any:
+		*s = v
+	default:
+		return errors.New("a tool's schema is not a JSON object")
+	}
+	return nil
+}
+
+// readSchemaValue reads the next value as any does: objects as map[string]any and arrays as []any.
+func readSchemaValue(dec *jsontext.Decoder) (any, error) {
+	v, _, err := readSchemaObject(dec)
+	return v, err
+}
+
+// readSchemaObject reads the next value and, when it is an object, also returns its keys in the
+// order they come in.
+func readSchemaObject(dec *jsontext.Decoder) (value any, keys []string, err error) {
+	switch dec.PeekKind() {
+	case jsontext.KindBeginObject:
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, nil, err
+		}
+		object := map[string]any{}
+		for dec.PeekKind() != jsontext.KindEndObject {
+			token, err := dec.ReadToken()
+			if err != nil {
+				return nil, nil, err
+			}
+			key := token.String()
+			member, memberKeys, err := readSchemaObject(dec)
+			if err != nil {
+				return nil, nil, err
+			}
+			object[key] = member
+			keys = append(keys, key)
+			if key == "properties" && len(memberKeys) > 0 {
+				object[PropertyOrder] = memberKeys
+			}
+		}
+		_, err := dec.ReadToken()
+		return object, keys, err
+	case jsontext.KindBeginArray:
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, nil, err
+		}
+		array := []any{}
+		for dec.PeekKind() != jsontext.KindEndArray {
+			element, err := readSchemaValue(dec)
+			if err != nil {
+				return nil, nil, err
+			}
+			array = append(array, element)
+		}
+		_, err := dec.ReadToken()
+		return array, nil, err
+	default:
+		err := json.UnmarshalDecode(dec, &value)
+		return value, nil, err
+	}
 }
 
 func writeSchemaValue(enc *jsontext.Encoder, v any) error {

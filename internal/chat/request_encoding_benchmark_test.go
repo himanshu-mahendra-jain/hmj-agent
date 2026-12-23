@@ -12,7 +12,7 @@ import (
 
 // benchmarkConversation is a long agentic conversation of about 400K tokens (1.6 MB of
 // text): turns of a prompt, an answer with a tool call and a large tool result, 20 of
-// which carry a picture of about 200 KB from an image store in dir.
+// which have a picture of about 200 KB from an image store in dir.
 func benchmarkConversation(b *testing.B, dir string) []Message {
 	b.Helper()
 	SetImageDir(dir)

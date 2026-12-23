@@ -103,7 +103,7 @@ func convertNegatedCharClass(s string) string {
 func trimGitIgnoreLine(rawLine string) string {
 	line := strings.TrimRight(rawLine, "\r")
 
-	// Trailing spaces are ignored unless escaped with backslash
+	// Trailing spaces are ignored unless a backslash escapes them.
 	for len(line) > 0 && line[len(line)-1] == ' ' {
 		slashes := 0
 		for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
@@ -148,7 +148,7 @@ func splitGitIgnoreSegments(line string) []string {
 }
 
 // finalizeGitIgnoreSegments prepends "**" to unanchored patterns and returns the
-// single-segment pattern used for fast matching, if the pattern has just one segment.
+// single-segment pattern used for fast matching, if the pattern has only one segment.
 func finalizeGitIgnoreSegments(segs []string, anchored bool) ([]string, string) {
 	var singlePattern string
 	if len(segs) == 1 && segs[0] != "**" {
@@ -312,6 +312,20 @@ func (m *gitIgnoreMatcher) addRules(baseDir, content string) {
 	}
 }
 
+// leaveDirs drops the rules of the directories that p, the next path of a walk, is not in. A
+// walk finishes a directory before it goes on to the next, so those rules are not needed again,
+// and trying them on every later path makes a large tree slow. The rules of outer directories
+// come first and stay in order, because the last rule that matches decides.
+func (m *gitIgnoreMatcher) leaveDirs(p string) {
+	for len(m.rules) > 0 {
+		dir := m.rules[len(m.rules)-1].baseDir
+		if dir == "" || p == dir || len(p) > len(dir) && p[len(dir)] == '/' && p[:len(dir)] == dir {
+			return
+		}
+		m.rules = m.rules[:len(m.rules)-1]
+	}
+}
+
 func (m *gitIgnoreMatcher) Match(targetPath string, isDir bool) bool {
 	ignored := false
 	for _, rule := range m.rules {
@@ -352,11 +366,10 @@ func listFilesBase(absRoot string) (string, string, error) {
 // The boolean result is true when an ancestor directory of relRoot is itself ignored.
 func loadListFilesMatcher(fsys fs.FS, relRoot string) (*gitIgnoreMatcher, bool) {
 	matcher := newGitIgnoreMatcher()
-	// Load root .gitignore
 	if data, err := fs.ReadFile(fsys, ".gitignore"); err == nil {
 		matcher.addRules("", string(data))
 	}
-	// Load any .gitignore along the path from the anchor to relRoot
+	// The .gitignore files on the path from the anchor to relRoot apply too.
 	if relRoot != "." {
 		parts := strings.SplitSeq(filepath.ToSlash(relRoot), "/")
 		accum := ""
@@ -376,8 +389,9 @@ func loadListFilesMatcher(fsys fs.FS, relRoot string) (*gitIgnoreMatcher, bool) 
 	return matcher, false
 }
 
-// listFilesWalker holds the state of a single list_files directory walk.
+// listFilesWalker is the state of a single list_files directory walk.
 type listFilesWalker struct {
+	ctx       context.Context
 	fsys      fs.FS
 	walkPath  string
 	matcher   *gitIgnoreMatcher
@@ -389,9 +403,12 @@ type listFilesWalker struct {
 	results []string
 }
 
-// visit is the fs.WalkDirFunc for list_files. It skips .git and ignored paths and
-// stops the walk with errLimitReached once the result cap is hit.
+// visit is the fs.WalkDirFunc for list_files. It skips .git and ignored paths, and stops the
+// walk with errLimitReached once the result cap is hit, or when the call is cancelled.
 func (w *listFilesWalker) visit(walkedPath string, d fs.DirEntry, err error) error {
+	if ctxErr := w.ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
 		if walkedPath == w.walkPath {
 			return err
@@ -407,6 +424,7 @@ func (w *listFilesWalker) visit(walkedPath string, d fs.DirEntry, err error) err
 	}
 
 	normWalkedPath := filepath.ToSlash(walkedPath)
+	w.matcher.leaveDirs(normWalkedPath)
 	if d.Name() == ".git" {
 		if d.IsDir() {
 			return filepath.SkipDir
@@ -477,8 +495,9 @@ func (w *listFilesWalker) visitFile(normPath, rel string) bool {
 
 // walkListFiles walks relRoot within fsys and returns the collected entries and
 // whether the result cap truncated the listing.
-func walkListFiles(fsys fs.FS, relRoot string, matcher *gitIgnoreMatcher, recursive bool, maxDepth int, glob func(string) bool) ([]string, bool, error) {
+func walkListFiles(ctx context.Context, fsys fs.FS, relRoot string, matcher *gitIgnoreMatcher, recursive bool, maxDepth int, glob func(string) bool) ([]string, bool, error) {
 	w := &listFilesWalker{
+		ctx:       ctx,
 		fsys:      fsys,
 		walkPath:  relRoot,
 		matcher:   matcher,
@@ -558,7 +577,7 @@ func (t *ListFilesTool) Execute(ctx context.Context, argsJSON string) (string, e
 		maxDepth = math.MaxInt // a pattern such as **/*Test.kt looks at every depth
 	}
 
-	results, truncated, err := walkListFiles(fsys, relRoot, matcher, recursive, maxDepth, glob)
+	results, truncated, err := walkListFiles(ctx, fsys, relRoot, matcher, recursive, maxDepth, glob)
 	if err != nil {
 		return "", err
 	}

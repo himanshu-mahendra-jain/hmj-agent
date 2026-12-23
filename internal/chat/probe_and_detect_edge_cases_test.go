@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,7 +33,7 @@ func TestProbeModelFailuresBeforeTheRequest(t *testing.T) {
 }
 
 // TestProbeModelTransportFailures checks how a probe that never gets a response is reported: a
-// cancelled context is "cancelled", a refused connection carries the network error.
+// cancelled context is "cancelled", and a refused connection is reported with the network error.
 func TestProbeModelTransportFailures(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	url := server.URL
@@ -97,6 +98,34 @@ func TestProbeRequestEndpointSuffixes(t *testing.T) {
 		url, body, err := probeRequest(tc.api, tc.base, config.Model{ID: "m"})
 		if err != nil || url != tc.base || len(body) == 0 {
 			t.Errorf("probeRequest(%s, %s) = %q, %d bytes, %v; want the base URL unchanged", tc.api, tc.base, url, len(body), err)
+		}
+	}
+}
+
+// TestProbeRequestCapsTokensAsATurnDoes checks that the Chat Completions health probe names
+// its one-token cap as a turn to the same host does: max_completion_tokens for OpenAI and
+// Azure OpenAI, whose reasoning models refuse max_tokens, and max_tokens for other servers.
+func TestProbeRequestCapsTokensAsATurnDoes(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://api.openai.com/v1":                           "max_completion_tokens",
+		"https://res.openai.azure.com/openai/deployments/gpt": "max_completion_tokens",
+		"http://localhost:11434/v1":                           "max_tokens",
+		"https://openrouter.ai/api/v1":                        "max_tokens",
+	} {
+		_, body, err := probeRequest(config.APICompletions, base, config.Model{ID: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent map[string]any
+		if err := json.Unmarshal(body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		other := "max_tokens"
+		if want == other {
+			other = "max_completion_tokens"
+		}
+		if _, hasOther := sent[other]; sent[want] != float64(1) || hasOther {
+			t.Errorf("probe for %s sends %s; want %s: 1 and no %s", base, body, want, other)
 		}
 	}
 }
@@ -255,7 +284,8 @@ func TestDetectWireAPIWithoutConfigPath(t *testing.T) {
 func TestDetectWireAPIConcurrentNoMatch(t *testing.T) {
 	release := make(chan struct{})
 	srv, hits := newFakeServer(t, fakeRoutes{"/responses": func(w http.ResponseWriter, r *http.Request) {
-		<-release // hold the first probe until every detection has started
+		// The first probe waits here until every detection has started.
+		<-release
 		w.WriteHeader(http.StatusInternalServerError)
 	}})
 	c := NewClient(config.Config{})
@@ -267,7 +297,7 @@ func TestDetectWireAPIConcurrentNoMatch(t *testing.T) {
 			results[i] = api + "/" + source
 		})
 	}
-	// The other detections queue behind the first one's lock while its probe is held.
+	// The other detections queue behind the first one's lock while its probe waits.
 	waitUntilQueued(t, c, srv.URL)
 	close(release)
 	wg.Wait()
@@ -281,7 +311,7 @@ func TestDetectWireAPIConcurrentNoMatch(t *testing.T) {
 	}
 }
 
-// waitUntilQueued waits until detection of baseURL has started, so the held probe is in flight.
+// waitUntilQueued waits until detection of baseURL has started, so the first probe is in flight.
 func waitUntilQueued(t *testing.T, c *Client, baseURL string) {
 	t.Helper()
 	pm := c.protocolMemoryFor()

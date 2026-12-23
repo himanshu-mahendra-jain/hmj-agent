@@ -3,10 +3,11 @@ package tools
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"strings"
 )
 
-// hiddenElements hold no readable text; their whole content is skipped.
+// hiddenElements have no readable text; their whole content is skipped.
 var hiddenElements = map[string]bool{
 	"script": true, "style": true, "noscript": true, "svg": true, "template": true,
 }
@@ -17,6 +18,10 @@ var hiddenWithPageChrome = map[string]bool{
 	"script": true, "style": true, "noscript": true, "svg": true, "template": true,
 	"nav": true, "footer": true, "aside": true,
 }
+
+// nestable lists the hidden elements that may contain one of their own kind, such as an <aside>
+// within an <aside>. The content of the others is not markup, so their first end tag ends them.
+var nestable = map[string]bool{"svg": true, "template": true, "nav": true, "footer": true, "aside": true}
 
 // blockSeparators are written for the start and end tags of block elements so their
 // text does not run into the neighbouring text. A single "\n" is only written when the
@@ -34,23 +39,28 @@ var blockSeparators = map[string]string{
 type htmlConverter struct {
 	out      []byte
 	hidden   map[string]bool // elements whose content is skipped
+	skipper  elementSkipper
+	base     *url.URL // the document's address, or nil to keep links as written
 	linkHref string
-	linkAt   int // offset in out where the open link's text starts, or -1
+	linkAt   int      // offset in out where the open link's text starts, or -1
+	preAt    int      // offset in out where the open <pre>'s text starts, or -1
+	pre      [][2]int // the start and end offsets in out of the text of each closed <pre>
 }
 
 // htmlToText converts an HTML document to readable text: only its <main> element, or its
 // <article> elements when it has no <main>, after the page's title. A page with neither
-// is converted whole, without its navigation, footer and sidebars.
-func htmlToText(rawHTML string) string {
+// is converted whole, without its navigation, footer and sidebars. Relative links are made
+// absolute against base, the address the document came from, unless base is nil.
+func htmlToText(rawHTML string, base *url.URL) string {
 	if content, title := mainContent(rawHTML); content != "" {
-		if text := convertHTML(content, hiddenElements); text != "" {
+		if text := convertHTML(content, hiddenElements, base); text != "" {
 			if title = collapseBlankLines(html.UnescapeString(title)); title != "" {
 				return title + "\n" + text
 			}
 			return text
 		}
 	}
-	return convertHTML(rawHTML, hiddenWithPageChrome)
+	return convertHTML(rawHTML, hiddenWithPageChrome, base)
 }
 
 // mainContent returns the markup of the document's <main> element, or the span from its first
@@ -93,6 +103,7 @@ func mainContent(rawHTML string) (content, title string) {
 // and the offsets of its '<' and just past its '>'. Comments and the content of hidden
 // elements are skipped, as the converter skips them, so markup quoted in a script never counts.
 func scanTags(s string, visit func(name string, closing bool, start, end int)) {
+	var skipper elementSkipper
 	for pos := 0; pos < len(s); {
 		lt := strings.IndexByte(s[pos:], '<')
 		if lt < 0 {
@@ -123,7 +134,7 @@ func scanTags(s string, visit func(name string, closing bool, start, end int)) {
 		visit(name, closing, pos, pos+end+1)
 		pos += end + 1
 		if !closing && hiddenElements[name] && !strings.HasSuffix(attrs, "/") {
-			pos = len(s) - len(skipPastEndTag(s[pos:], name))
+			pos = len(s) - len(skipper.skip(s[pos:], name))
 		}
 	}
 }
@@ -132,8 +143,8 @@ func scanTags(s string, visit func(name string, closing bool, start, end int)) {
 // comments are dropped, headings, list items, rules and preformatted blocks get Markdown
 // markers, links become [text](href), and whitespace-only lines collapse to at most one
 // blank line.
-func convertHTML(rawHTML string, hidden map[string]bool) string {
-	c := htmlConverter{out: make([]byte, 0, len(rawHTML)/2), hidden: hidden, linkAt: -1}
+func convertHTML(rawHTML string, hidden map[string]bool, base *url.URL) string {
+	c := htmlConverter{out: make([]byte, 0, len(rawHTML)/2), hidden: hidden, base: base, linkAt: -1, preAt: -1}
 	for s := rawHTML; s != ""; {
 		lt := strings.IndexByte(s, '<')
 		if lt < 0 {
@@ -143,7 +154,46 @@ func convertHTML(rawHTML string, hidden map[string]bool) string {
 		c.text(s[:lt])
 		s = c.markup(s[lt:])
 	}
-	return collapseBlankLines(string(c.out))
+	c.endPre()
+	return c.result()
+}
+
+// result returns the converted text with every line trimmed and blank lines collapsed, except
+// inside a <pre>: its lines are code, where the indentation has meaning (Python, YAML,
+// Makefiles) and is kept as written.
+func (c *htmlConverter) result() string {
+	var b strings.Builder
+	b.Grow(len(c.out))
+	add := func(part string) {
+		if part == "" {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(part)
+	}
+	at := 0
+	for _, span := range c.pre {
+		add(collapseBlankLines(string(c.out[at:span[0]])))
+		add(trimBlankEdges(strings.ReplaceAll(string(c.out[span[0]:span[1]]), "\r\n", "\n")))
+		at = span[1]
+	}
+	add(collapseBlankLines(string(c.out[at:])))
+	return b.String()
+}
+
+// trimBlankEdges removes the blank lines s starts with and the white space it ends with. The
+// first line of text keeps its indentation.
+func trimBlankEdges(s string) string {
+	s = strings.TrimRight(s, htmlSpace)
+	for {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 || strings.TrimSpace(s[:nl]) != "" {
+			return s
+		}
+		s = s[nl+1:]
+	}
 }
 
 func (c *htmlConverter) text(s string) {
@@ -172,7 +222,7 @@ func (c *htmlConverter) markup(s string) string {
 	name, attrs := splitTagName(strings.TrimPrefix(tag, "/"))
 	name = strings.ToLower(name)
 	if !closing && c.hidden[name] && !strings.HasSuffix(attrs, "/") {
-		return skipPastEndTag(rest, name)
+		return c.skipper.skip(rest, name)
 	}
 	c.tag(name, attrs, closing)
 	return rest
@@ -198,7 +248,15 @@ func (c *htmlConverter) tag(name, attrs string, closing bool) {
 			c.out = append(c.out, ' ')
 		}
 	case "pre":
-		c.out = append(c.out, "\n```\n"...)
+		// A link is closed at either end of a <pre>: closing it later would rewrite text
+		// whose offsets c.pre has noted.
+		c.endLink()
+		if closing {
+			c.endPre()
+		} else if c.preAt < 0 {
+			c.out = append(c.out, "\n```\n"...)
+			c.preAt = len(c.out)
+		}
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		c.out = append(c.out, "\n\n"...)
 		if !closing {
@@ -218,6 +276,17 @@ func (c *htmlConverter) tag(name, attrs string, closing bool) {
 // browser, and data: URLs embed whole files that would bloat the output.
 var droppedLinkSchemes = []string{"javascript:", "vbscript:", "data:"}
 
+// endPre ends the open <pre>, if any: it notes where the element's text is in out and
+// writes the closing fence.
+func (c *htmlConverter) endPre() {
+	if c.preAt < 0 {
+		return
+	}
+	c.pre = append(c.pre, [2]int{c.preAt, len(c.out)})
+	c.preAt = -1
+	c.out = append(c.out, "\n```\n"...)
+}
+
 // endLink replaces the text of the open link, if any, with [text](href). Links with no
 // text or a target in droppedLinkSchemes are dropped.
 func (c *htmlConverter) endLink() {
@@ -228,8 +297,22 @@ func (c *htmlConverter) endLink() {
 	c.out = c.out[:c.linkAt]
 	c.linkAt = -1
 	if text != "" && !hasDroppedLinkScheme(c.linkHref) {
-		c.out = fmt.Appendf(c.out, "[%s](%s)", text, c.linkHref)
+		c.out = fmt.Appendf(c.out, "[%s](%s)", text, c.absolute(c.linkHref))
 	}
+}
+
+// absolute returns href resolved against the document's address, so that a link such as
+// /docs/api can be fetched without guessing its host. A link within the page (#section) and
+// one that names its scheme (https:, mailto:) are returned as written.
+func (c *htmlConverter) absolute(href string) string {
+	if c.base == nil || strings.HasPrefix(href, "#") {
+		return href
+	}
+	ref, err := url.Parse(href)
+	if err != nil || ref.Scheme != "" {
+		return href
+	}
+	return c.base.ResolveReference(ref).String()
 }
 
 func hasDroppedLinkScheme(href string) bool {
@@ -283,7 +366,76 @@ func splitTagName(tag string) (name, attrs string) {
 	return tag, ""
 }
 
-// skipPastEndTag returns s after the end tag of the named element, or "" if the element
+// elementSkipper skips the content of hidden elements in one pass over a document.
+type elementSkipper struct {
+	// unbalanced lists the elements found with a missing end tag. Looking for the matching one
+	// reads the rest of the document, so it is tried only until it fails once for a name;
+	// otherwise a page with many unclosed elements would take quadratic time.
+	unbalanced map[string]bool
+}
+
+// skip returns s, which follows the start tag of the named element, after its end tag: the
+// matching one when the element may contain others of its name, or the first one when the tags do
+// not balance. It returns "" if the element is never closed.
+func (k *elementSkipper) skip(s, name string) string {
+	if nestable[name] && !k.unbalanced[name] {
+		if rest, ok := skipPastMatchingEndTag(s, name); ok {
+			return rest
+		}
+		if k.unbalanced == nil {
+			k.unbalanced = map[string]bool{}
+		}
+		k.unbalanced[name] = true
+	}
+	return skipPastEndTag(s, name)
+}
+
+// skipPastMatchingEndTag returns s after the end tag that matches the start tag before s, counting
+// the elements of the same name in between, and false if there is none. Tags within comments,
+// scripts and styles do not count.
+func skipPastMatchingEndTag(s, name string) (string, bool) {
+	for depth := 1; ; {
+		lt := strings.IndexByte(s, '<')
+		if lt < 0 {
+			return "", false
+		}
+		s = s[lt:]
+		if strings.HasPrefix(s, "<!--") {
+			end := strings.Index(s[4:], "-->")
+			if end < 0 {
+				return "", false
+			}
+			s = s[4+end+3:]
+			continue
+		}
+		if len(s) < 2 || !(isASCIILetter(s[1]) || s[1] == '/') {
+			s = s[1:]
+			continue
+		}
+		end := tagEnd(s)
+		if end < 0 {
+			return "", false
+		}
+		tag := s[1:end]
+		s = s[end+1:]
+		closing := strings.HasPrefix(tag, "/")
+		tagName, attrs := splitTagName(strings.TrimPrefix(tag, "/"))
+		tagName = strings.ToLower(tagName)
+		selfClosed := strings.HasSuffix(attrs, "/")
+		switch {
+		case tagName == name && closing:
+			if depth--; depth == 0 {
+				return s, true
+			}
+		case tagName == name && !selfClosed:
+			depth++
+		case !closing && !selfClosed && hiddenElements[tagName] && !nestable[tagName]:
+			s = skipPastEndTag(s, tagName)
+		}
+	}
+}
+
+// skipPastEndTag returns s after the first end tag of the named element, or "" if the element
 // is never closed.
 func skipPastEndTag(s, name string) string {
 	for i := 0; ; {

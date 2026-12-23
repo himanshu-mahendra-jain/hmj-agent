@@ -19,7 +19,8 @@ import (
 )
 
 type RunCommandTool struct {
-	// TimeoutSeconds overrides the default command timeout (mainly for tests). 0 = default.
+	// TimeoutSeconds overrides the default command timeout (mainly for tests). 0 means the
+	// default.
 	TimeoutSeconds  int
 	TimeoutDuration time.Duration
 }
@@ -153,9 +154,9 @@ var (
 	pipefailOK      bool
 )
 
-// shellHasPipefail reports whether sh accepts -o pipefail (bash, recent dash and
-// busybox ash). Without it, `make | tail; echo $?` reports tail's status, and a model
-// reads a failed build as a passing one. The answer is kept once sh has been found.
+// shellHasPipefail reports whether sh accepts -o pipefail, which bash has and old versions of
+// dash and busybox ash lack. Without it, `make | tail; echo $?` reports tail's status, and a
+// model reads a failed build as a passing one. The answer is kept once sh has been found.
 func shellHasPipefail() bool {
 	pipefailMu.Lock()
 	defer pipefailMu.Unlock()
@@ -271,8 +272,8 @@ func runCommandExitNotice(cmdStr string, runErr error) string {
 		if code == 128+int(syscall.SIGPIPE) {
 			return fmt.Sprintf("[Exit code %d: a command in a pipeline was stopped by SIGPIPE because the next one, such as head, stopped reading; usually not an error]", code)
 		}
-		// "exit status N" is just the ExitError's own text; repeating it
-		// after the code wastes tokens. Keep both only when they differ.
+		// "exit status N" is only the ExitError's own text; repeating it after the code wastes
+		// tokens. Keep both only when they differ.
 		if runErr.Error() == "exit status "+strconv.Itoa(code) {
 			return fmt.Sprintf("[Exit code %d]", code)
 		}
@@ -290,8 +291,8 @@ const heldOutputNote = "a process it left running (such as a server it started, 
 var inPlaceEdit = regexp.MustCompile(`(^|[\s;&|(])(sed|perl)(\s[^;&|\n]*?)?\s(-[a-zA-Z]*i\S*|--in-place\S*)`)
 
 // inPlaceEditNote is a note for a command that edits files with sed -i or perl -i: such a
-// change shows the user no diff and leaves no backup, as a session's sed -i on a source file
-// and strings.xml did. Commands that name the scratch directory get none.
+// change shows the user no diff and leaves no backup. Commands that name the scratch directory
+// get none.
 func inPlaceEditNote(ctx context.Context, cmdStr string) string {
 	m := inPlaceEdit.FindStringSubmatch(cmdStr)
 	if m == nil || strings.Contains(cmdStr, "HMJ_SCRATCH") {
@@ -327,8 +328,8 @@ func (t *RunCommandTool) Execute(ctx context.Context, argsJSON string) (string, 
 		return startBackgroundJob(ctx, cmdStr, workdir, in.TimeoutSeconds), nil
 	}
 
-	// One writer as both streams: exec then gives the command a single pipe for the two, so
-	// stdout and stderr arrive in the order the command wrote them.
+	// One writer is given as both streams: exec then gives the command a single pipe for the
+	// two, so stdout and stderr arrive in the order the command wrote them.
 	out := newCommandOutput(cmdStr, progressFrom(ctx))
 	started := time.Now()
 	p, err := startShell(cmdStr, workdir, scratchDirFrom(ctx), out, t.timeoutFor(in))
@@ -353,7 +354,7 @@ func (t *RunCommandTool) Execute(ctx context.Context, argsJSON string) (string, 
 	case p.err != nil:
 		res = withNotice(res, runCommandExitNotice(cmdStr, p.err))
 	case res == "":
-		res = "[command executed successfully with no output]"
+		res = "[command succeeded with no output]"
 	}
 	if note := inPlaceEditNote(ctx, cmdStr); note != "" {
 		res = withNotice(res, note)

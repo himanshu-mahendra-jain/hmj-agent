@@ -231,6 +231,40 @@ func TestComputeColumnWidthsFitsBudget(t *testing.T) {
 	}
 }
 
+// TestComputeColumnWidthsSharesTheShortfall checks tables whose narrower wide columns are raised
+// to the 10-cell floor: the cells that takes come off all the wider columns, so the widths fill
+// the table exactly and none is below the floor.
+func TestComputeColumnWidthsSharesTheShortfall(t *testing.T) {
+	tests := []struct {
+		name     string
+		naturals []int
+		table    int
+	}{
+		{"six columns at 80", []int{17, 17, 17, 100, 100, 100}, 80},
+		{"ten columns at 140", []int{17, 17, 17, 17, 17, 400, 100, 100, 100, 100}, 140},
+		{"narrow columns keep their width", []int{4, 17, 17, 200, 90}, 70},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := make([]string, len(tc.naturals))
+			for i, n := range tc.naturals {
+				headers[i] = strings.Repeat("x", n)
+			}
+			widths := computeColumnWidths(headers, nil, tc.table)
+			total := 1 + 3*len(widths) // the borders and the padding of each cell
+			for i, w := range widths {
+				total += w
+				if w < min(10, tc.naturals[i]) {
+					t.Errorf("column %d is %d cells wide in %v", i, w, widths)
+				}
+			}
+			if total != tc.table {
+				t.Errorf("widths %v draw a table of %d cells, want %d", widths, total, tc.table)
+			}
+		})
+	}
+}
+
 func TestComputeColumnWidthsNaturalWhenItFits(t *testing.T) {
 	headers := []string{"a", "bb"}
 	rows := [][]string{{"xxx", "y"}}

@@ -39,7 +39,7 @@ func TestStatusLineShowsTheToolCallBeingWritten(t *testing.T) {
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}, Messages: []chat.Message{{Role: "user", Content: "write it"}}}
 	var status bytes.Buffer
 	spinner := terminal.NewSpinnerTo("thinking…", &status, true)

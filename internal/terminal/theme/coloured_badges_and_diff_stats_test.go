@@ -33,6 +33,9 @@ func TestColouredToolBadgesAndDiffStats(t *testing.T) {
 		{3, 0, "+3 lines"},
 		{0, 2, "-2 lines"},
 		{4, 1, "+4 / -1 lines"},
+		{1, 0, "+1 line"},
+		{0, 1, "-1 line"},
+		{1, 1, "+1 / -1 lines"},
 	}
 	for _, tc := range stats {
 		got := FormatDiffStats(tc.added, tc.removed)

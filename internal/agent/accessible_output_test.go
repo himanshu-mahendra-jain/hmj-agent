@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"hmj-agent/v2/internal/chat"
 	"hmj-agent/v2/internal/session"
 	"hmj-agent/v2/internal/terminal/theme"
@@ -39,7 +41,7 @@ func captureOutput(t *testing.T, fn func()) string {
 // escapeSeq matches one CSI sequence (ESC [ params final-byte).
 var escapeSeq = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
-// assertAppendOnly fails when s holds anything but colour (SGR) escapes, or when it has
+// assertAppendOnly fails when s has an escape sequence other than colour (SGR), or
 // non-ASCII text the accessible mode must not print.
 func assertAppendOnly(t *testing.T, s string) {
 	t.Helper()
@@ -190,6 +192,33 @@ func TestAccessibleDiffKeepsFileContent(t *testing.T) {
 	out := captureOutput(t, func() { printEditFileDiff(path, "old", "new") })
 	if !strings.Contains(out, "keep → arrow") {
 		t.Errorf("context line content was altered: %q", out)
+	}
+}
+
+// The diff shown before an edit reads only a file that the edit itself would: a pipe could be
+// waited on forever, and a huge file would fill memory.
+func TestReadFileForDiffRefusesWhatAnEditDoes(t *testing.T) {
+	dir := t.TempDir()
+	text, pipe, huge := filepath.Join(dir, "a.txt"), filepath.Join(dir, "pipe"), filepath.Join(dir, "huge")
+	if err := os.WriteFile(text, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(huge, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(huge, tools.MaxEditableFileSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readFileForDiff(text); !ok || got != "x\n" {
+		t.Errorf("text file: %q, %v", got, ok)
+	}
+	for _, path := range []string{pipe, huge, dir, filepath.Join(dir, "missing")} {
+		if _, ok := readFileForDiff(path); ok {
+			t.Errorf("%s was read", path)
+		}
 	}
 }
 

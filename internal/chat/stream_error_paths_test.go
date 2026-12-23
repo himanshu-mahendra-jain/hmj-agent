@@ -237,7 +237,7 @@ func TestEndpointURLSuffixes(t *testing.T) {
 	tests := []struct {
 		api, path, body string
 	}{
-		{config.APIResponses, "/v1/responses", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n"},
+		{config.APIResponses, "/v1/responses", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" + streamPartsByAPI[config.APIResponses].end},
 		{config.APICompletions, "/v1/completions", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"},
 		{config.APICompletions, "/v1/chat/completions", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"},
 		{config.APIAnthropic, "/v1/messages", "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" + anthropicEndTurn},
@@ -265,9 +265,10 @@ func TestEndpointURLSuffixes(t *testing.T) {
 }
 
 // TestReadSSEJoinsMultiLineData checks that consecutive data lines of one event are joined with
-// newlines, as the SSE format specifies, and that the event type resets after each event.
+// newlines, as the SSE format specifies, and that the event type resets after each event, also
+// one that has no data and is dropped.
 func TestReadSSEJoinsMultiLineData(t *testing.T) {
-	stream := "event: a\ndata: one\ndata: two\n\ndata:three\n\n"
+	stream := "event: a\ndata: one\ndata: two\n\nevent: ping\n\ndata:three\n\n"
 	type ev struct{ typ, data string }
 	var got []ev
 	err := ReadSSE(strings.NewReader(stream), func(typ, data string) error {
@@ -280,6 +281,19 @@ func TestReadSSEJoinsMultiLineData(t *testing.T) {
 	want := []ev{{"a", "one\ntwo"}, {"", "three"}}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// TestReadSSETakesLongLines checks a line of 5MB, such as a tool call that writes a large file.
+func TestReadSSETakesLongLines(t *testing.T) {
+	const size = 5 << 20
+	got := 0
+	err := ReadSSE(strings.NewReader("data: "+strings.Repeat("x", size)+"\n\n"), func(_, data string) error {
+		got = len(data)
+		return nil
+	})
+	if err != nil || got != size {
+		t.Errorf("read %d bytes, err %v; want %d", got, err, size)
 	}
 }
 

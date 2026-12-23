@@ -7,7 +7,7 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-func TestComprehensiveThemeAccessibility(t *testing.T) {
+func TestAccessibilityModeUsesTextPrefixes(t *testing.T) {
 	theme.SetAccessibility(true)
 	defer theme.SetAccessibility(false)
 
@@ -48,31 +48,31 @@ func TestAccessibilityModeFormatting(t *testing.T) {
 	theme.SetAccessibility(true)
 	defer theme.SetAccessibility(false)
 
-	// 1. Tool badges should avoid emoji and output clean text prefix
+	// A tool badge has no emoji, only a text prefix.
 	badge := theme.ToolBadge("read_file")
 	if !strings.Contains(badge, "[TOOL read_file]:") {
 		t.Errorf("expected accessibility ToolBadge to contain '[TOOL read_file]:', got %q", badge)
 	}
 
-	// 2. FormatDiffStats should output brackets
+	// FormatDiffStats puts the counts in brackets.
 	stats := theme.FormatDiffStats(12, 4)
 	if stats != "[+12 / -4 lines]" {
 		t.Errorf("expected '[+12 / -4 lines]', got %q", stats)
 	}
 
-	// 3. Rule should use ASCII hyphens
+	// Rule uses ASCII hyphens.
 	rule := theme.Rule(5)
 	if !strings.Contains(rule, "-----") {
 		t.Errorf("expected ASCII hyphens in Rule, got %q", rule)
 	}
 
-	// 4. DiffHeader should use pipe separator
+	// DiffHeader separates the path and the stats with a pipe.
 	header := theme.DiffHeader("file.go", "[+1 lines]")
 	if !strings.Contains(header, "|") {
 		t.Errorf("expected pipe separator in DiffHeader, got %q", header)
 	}
 
-	// 5. Table should render ASCII borders
+	// A table has ASCII borders.
 	lines := []string{
 		"| Col 1 | Col 2 |",
 		"| ----- | ----- |",
@@ -92,10 +92,6 @@ func TestAccessibilityModeFormatting(t *testing.T) {
 }
 
 func TestStripANSI(t *testing.T) {
-	// stripANSI is unexported; test via ReadSeamlessInput paste path
-	// We test indirectly via CleanInput which strips bracketed paste markers
-	// and the paste path strips ANSI before inserting.
-	// Test that text with ANSI codes is cleaned by CleanInput helper.
 	cases := []struct {
 		name  string
 		input string

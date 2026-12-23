@@ -51,7 +51,8 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 		chunks := toolStep(n)
 		if n > 3 {
 			chunks = []string{`event: response.output_text.delta
-data: {"type":"response.output_text.delta","delta":"done"}`}
+data: {"type":"response.output_text.delta","delta":"done"}`, `event: response.completed
+data: {"type":"response.completed","response":{"status":"completed"}}`}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -62,7 +63,7 @@ data: {"type":"response.output_text.delta","delta":"done"}`}
 	defer server.Close()
 
 	cfg := mockAgentConfig(server.URL)
-	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bulkyTool{}})
+	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bulkyTool{}})
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	if err := runner.Run(context.Background(), conv, "go"); err != nil {
 		t.Fatalf("Run: %v", err)

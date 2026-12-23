@@ -149,6 +149,7 @@ func TestBackgroundJobOutlivesTheTurnAndStops(t *testing.T) {
 	}
 	id, child := start("a.pid")
 	_, other := start("b.pid")
+	third, _ := start("c.pid")
 
 	halt()
 	time.Sleep(100 * time.Millisecond)
@@ -165,6 +166,14 @@ func TestBackgroundJobOutlivesTheTurnAndStops(t *testing.T) {
 		t.Error("stopping one job killed another")
 	}
 
+	// A stopped job is over for the prompt's job count as soon as Stop returns.
+	if err := Jobs.StopForUser(dir, third); err != nil {
+		t.Error(err)
+	}
+	if n := Jobs.Running(dir); n != 1 {
+		t.Errorf("%d jobs count as running after two of three were stopped, want 1", n)
+	}
+
 	Jobs.StopAll()
 	waitGone(t, other)
 
@@ -173,9 +182,53 @@ func TestBackgroundJobOutlivesTheTurnAndStops(t *testing.T) {
 	}
 }
 
+// TestDropOwnerStopsAndForgetsAConversationsJobs checks what deleting a conversation does to
+// its jobs: the running ones are stopped, none is listed or reported afterwards, and another
+// conversation's job runs on.
+func TestDropOwnerStopsAndForgetsAConversationsJobs(t *testing.T) {
+	gone, kept := t.TempDir(), t.TempDir()
+	start := func(owner, command, name string) int {
+		_, err := (&RunCommandTool{}).Execute(WithScratchDir(context.Background(), owner), mustJSON(t, map[string]any{
+			"command":    command + " & echo $! > " + filepath.Join(owner, name) + "; wait",
+			"background": true,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pidIn(t, filepath.Join(owner, name))
+	}
+	running := start(gone, "sleep 60", "a.pid")
+	ended := start(gone, "true", "b.pid")
+	other := start(kept, "sleep 60", "c.pid")
+	waitGone(t, ended)
+	t.Cleanup(func() { Jobs.DropOwner(kept) })
+
+	if n := Jobs.DropOwner(gone); n != 1 {
+		t.Errorf("DropOwner stopped %d jobs, want the one still running", n)
+	}
+	waitGone(t, running)
+	if !alive(other) {
+		t.Error("another conversation's job was stopped")
+	}
+	for _, line := range Jobs.List() {
+		if line.Owner == gone {
+			t.Errorf("a dropped job is still listed: %s", line.Text)
+		}
+	}
+	if notices := Jobs.TakeFinished(gone); len(notices) != 0 || Jobs.Running(gone) != 0 {
+		t.Errorf("after DropOwner: notices %q, %d running; want none", notices, Jobs.Running(gone))
+	}
+	if Jobs.Running(kept) != 1 {
+		t.Errorf("the other conversation has %d running jobs, want 1", Jobs.Running(kept))
+	}
+	if n := Jobs.DropOwner(""); n != 0 {
+		t.Errorf("DropOwner without an owner stopped %d jobs", n)
+	}
+}
+
 // TestCtrlBMovesARunningCommandToTheBackground checks the user's Ctrl+B: the foreground call
-// returns with the output so far and a job number, the command runs on, and its log holds all
-// its output in order.
+// returns with the output so far and a job number, the command runs on, and its log has all its
+// output in order.
 func TestCtrlBMovesARunningCommandToTheBackground(t *testing.T) {
 	scratch := t.TempDir()
 	release := filepath.Join(t.TempDir(), "release")

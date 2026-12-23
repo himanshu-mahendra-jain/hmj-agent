@@ -3,8 +3,8 @@ package terminal
 import "strings"
 
 // MarkdownStreamer renders the model's streamed Markdown a line at a time, as each line is
-// complete: tables are held until their last row and drawn, other lines are rendered as they
-// come (see renderLine), and code fences are passed through as written.
+// complete. A table is buffered until its last row and then drawn, other lines are rendered
+// as they come (see renderLine), and code fences are passed through as written.
 type MarkdownStreamer struct {
 	out        func(string)
 	lineBuf    strings.Builder

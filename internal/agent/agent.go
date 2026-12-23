@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -38,17 +39,17 @@ type Runner struct {
 	Checkpoint func()
 }
 
-func NewRunner(client *chat.Client, cfg config.Config) *Runner {
-	return NewRunnerWithTools(client, cfg, tools.DefaultTools())
+func NewRunner(client *chat.Client) *Runner {
+	return NewRunnerWithTools(client, tools.DefaultTools())
 }
 
 // NewRunnerWithTools builds a runner with an explicit tool set, allowing tests
 // and embeddings to restrict or extend the available tools.
-func NewRunnerWithTools(client *chat.Client, cfg config.Config, toolList []tools.Tool) *Runner {
+func NewRunnerWithTools(client *chat.Client, toolList []tools.Tool) *Runner {
 	if client != nil && client.OnRetry == nil {
 		client.OnRetry = func(attempt, maxRetries int, delay time.Duration, err error) {
-			// For long waits (>= 1 min), show the wall-clock time directly
-			// (e.g. "retry 1/3 at 19:57:34") instead of raw seconds.
+			// A wait of a minute or more is shown as the time of day it ends (e.g. "retry 1/3 at
+			// 19:57:34"), which is easier to read than a count of seconds.
 			var header string
 			if delay >= time.Minute {
 				header = fmt.Sprintf("[retry %d/%d at %s]:", attempt, maxRetries, time.Now().Add(delay).Format("15:04:05"))
@@ -69,8 +70,14 @@ func NewRunnerWithTools(client *chat.Client, cfg config.Config, toolList []tools
 
 	if client != nil && client.OnProtocolDetected == nil {
 		client.OnProtocolDetected = func(provider, api string, saved bool) {
+			PrintProtocolDetected(os.Stderr, provider, api, saved)
+		}
+	}
+
+	if client != nil && client.OnThinkingDropped == nil {
+		client.OnThinkingDropped = func() {
 			terminal.PauseActiveSpinner()
-			fmt.Fprintln(os.Stderr, theme.Muted(ProtocolDetectedNotice(provider, api, saved)))
+			fmt.Fprintln(os.Stderr, theme.Caution(thinkingDroppedNotice))
 			terminal.ResumeActiveSpinner()
 		}
 	}
@@ -89,6 +96,9 @@ func NewRunnerWithTools(client *chat.Client, cfg config.Config, toolList []tools
 	}
 }
 
+// thinkingDroppedNotice tells the user that the model goes on without its earlier reasoning.
+const thinkingDroppedNotice = "[the model cannot read its earlier reasoning, because this conversation's tools or messages have changed since; continuing without it]"
+
 // Run executes one user turn: it records input, then streams model replies and runs any
 // requested tools until the model answers without tool calls, the turn is cancelled or an
 // error occurs.
@@ -96,7 +106,11 @@ func NewRunnerWithTools(client *chat.Client, cfg config.Config, toolList []tools
 // Background jobs of conv that ended since the model last heard go first in the user's message:
 // with input, or alone when input is empty, as when one woke the idle prompt. With neither
 // there is no turn. So do jobs whose end the model never heard of because hmj stopped first.
+//
+// Bytes of input that are not UTF-8, which piped input can have, become U+FFFD, since neither the
+// request nor the saved conversation can contain them.
 func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input string) error {
+	input = strings.ToValidUTF8(input, "\uFFFD")
 	notices := append(tools.Jobs.LostNotices(conv.ScratchDir, conv.Messages), tools.Jobs.TakeFinished(conv.ScratchDir)...)
 	if input == "" && len(notices) == 0 {
 		return nil
@@ -109,10 +123,9 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 		func(job int) { movedJob.Store(int64(job)) }))
 	defer cancel()
 
-	// Immediate feedback that the prompt was accepted: a quiet spinner keeps
-	// the user informed while the request travels and until the first token
-	// (or tool activity) arrives. Essential when network latency or retry
-	// backoff delays time-to-first-token by seconds.
+	// The spinner shows at once that the prompt was accepted, and stays until the first token or
+	// tool activity arrives. It matters most when network latency or a retry delays the first
+	// token by seconds.
 	spinner := terminal.NewSpinner("thinking…")
 
 	// The key that halted the turn is reported with its footer, after what the step or tool
@@ -159,17 +172,19 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 		stats.printFooter()
 	}
 	for step := 1; ; step++ {
-		stats.totalSteps = step
-		spinner.SetLabel("thinking…")
-		spinner.SetStatus(stats.liveStatus())
-		spinner.SetDetail("")
-
+		// A turn halted while its last tool call ran has no next step, so the check comes before
+		// the footer's step count goes up.
 		select {
 		case <-runCtx.Done():
 			endTurn()
 			return nil
 		default:
 		}
+
+		stats.totalSteps = step
+		spinner.SetLabel("thinking…")
+		spinner.SetStatus(stats.liveStatus())
+		spinner.SetDetail("")
 
 		stepStart := time.Now()
 		assistantMsg, usage, err := r.streamStep(runCtx, conv, spinner)
@@ -178,17 +193,18 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 		// is removed stays removed even if the request still fails, so the saved conversation
 		// can be sent again.
 		for chat.IsContextOverflow(err) && runCtx.Err() == nil {
-			name, size, ok := removeLargestStepResult(conv)
+			name, removed, ok := removeLargestStepResult(conv)
 			if !ok {
 				break
 			}
-			fmt.Println(theme.Caution(removedResultNotice(name, size)))
+			fmt.Println(theme.Caution(removedResultNotice(name, removed)))
 			assistantMsg, usage, err = r.streamStep(runCtx, conv, spinner)
-			logging.L().Warn("tool result removed", "name", name, "bytes", size, "retry_ok", err == nil)
+			logging.L().Warn("tool result removed", "name", name, "removed", removed, "retry_ok", err == nil)
 		}
-		// Still too long with no large result of this step left: the conversation itself fills the
-		// window, so it is compacted and the step sent again. Before the model has replied, only
-		// what came before the prompt is, so the prompt is sent as the user wrote it.
+		// The request is still too long and no large result of this step is left, so the
+		// conversation itself fills the window: it is compacted and the step is sent again. Before
+		// the model has replied, only the messages before the prompt are compacted, so the prompt
+		// is sent as the user wrote it.
 		if chat.IsContextOverflow(err) && runCtx.Err() == nil {
 			upTo := len(conv.Messages)
 			if step == 1 {
@@ -207,9 +223,11 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 			if errors.Is(runCtx.Err(), context.Canceled) {
 				return nil
 			}
+			// The error can quote a response body that is not UTF-8, which the saved
+			// conversation and the next request, both JSON, cannot contain.
 			conv.Messages = append(conv.Messages, chat.Message{
 				Role:    "assistant",
-				Content: fmt.Sprintf("[error: %v]", err),
+				Content: strings.ToValidUTF8(fmt.Sprintf("[error: %v]", err), "\uFFFD"),
 			})
 			return err
 		}
@@ -240,8 +258,8 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 			default:
 			}
 
-			// A step can carry tool calls with no streamed text at all, so
-			// the spinner may still be active when tool output begins.
+			// A step can have tool calls with no streamed text at all, so the spinner may still be
+			// active when tool output begins.
 			spinner.Stop()
 			select {
 			case <-backgroundKeys:
@@ -251,7 +269,7 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 			if movableToBackground(tc) {
 				spinner.SetStatus(strings.TrimPrefix(stats.liveStatus()+" · Ctrl+B: background", " · "))
 			}
-			output, images := r.runTool(runCtx, tc, spinner)
+			output, images, failed := r.runTool(runCtx, tc, spinner)
 			run := toolRun{tc.Function.Name, tc.Function.Arguments, output}
 			if len(images) == 0 && run.repeats(prevRun) {
 				output += repeatedCallNote
@@ -268,6 +286,7 @@ func (r *Runner) Run(ctx context.Context, conv *session.Conversation, input stri
 				ToolCallID: tc.ID,
 				Content:    output,
 				Images:     images,
+				IsError:    failed,
 			})
 			// The user pressed Ctrl+B to have the prompt back, so the turn ends here, as a halt
 			// does; the model hears of the job with the next message or when it ends.
@@ -370,7 +389,8 @@ func printRefusalNotice(category string) {
 func (r *Runner) beginTurn(conv *session.Conversation, input string) {
 	scratch := conv.ScratchDir
 	if scratch != "" && os.MkdirAll(scratch, 0o700) != nil {
-		scratch = "" // not offered if it cannot be made
+		// The model is not told of a directory that could not be made.
+		scratch = ""
 	}
 	if conv.UserMessageCount() == 0 {
 		prompt := session.CurrentSystemPrompt()
@@ -384,6 +404,15 @@ func (r *Runner) beginTurn(conv *session.Conversation, input string) {
 		Role:    "user",
 		Content: input,
 	})
+}
+
+// toolDefsFor returns the tool definitions conv's requests send: the ones saved with it, or hmj's
+// own when it has none, which are then saved with it.
+func (r *Runner) toolDefsFor(conv *session.Conversation) []chat.ToolDefinition {
+	if len(conv.Tools) == 0 {
+		conv.Tools = r.ToolDefs
+	}
+	return conv.Tools
 }
 
 // streamStep makes one model request, printing answer text as it arrives. While the model
@@ -427,8 +456,8 @@ func (r *Runner) streamStep(ctx context.Context, conv *session.Conversation, spi
 			atLineStart = false
 		}
 	})
-	// endText prints the answer text held back for its line break and ends its line, so that
-	// a status line or another block can follow it.
+	// endText prints the answer text that was waiting for its line break and ends its line, so
+	// that a status line or another block can follow it.
 	endText := func() {
 		mdStreamer.Flush()
 		if !atLineStart {
@@ -458,11 +487,12 @@ func (r *Runner) streamStep(ctx context.Context, conv *session.Conversation, spi
 		}
 	})
 
+	ctx = chat.WithThinkingDrop(ctx, &conv.DropInvalidThinking)
 	assistantMsg, usage, err := r.Client.StreamChat(
 		ctx,
 		conv.Model,
 		conv.Messages,
-		r.ToolDefs,
+		r.toolDefsFor(conv),
 		func(thought string) {
 			if thinking == nil {
 				// Answer text before the reasoning is printed first, so the status line and
@@ -475,9 +505,9 @@ func (r *Runner) streamStep(ctx context.Context, conv *session.Conversation, spi
 			spinner.SetDetail(thinking.add(thought))
 		},
 		func(delta string) {
-			// Stop on the first delta, not on the first flushed line:
-			// the Markdown streamer buffers until a newline, which could
-			// keep the spinner running while tokens are already flowing.
+			// Stop on the first delta, not on the first flushed line: the Markdown streamer
+			// buffers until a newline, which could keep the spinner running while tokens are
+			// already arriving.
 			endThoughts()
 			spinner.Stop()
 			writing = ""
@@ -498,21 +528,26 @@ func (r *Runner) streamStep(ctx context.Context, conv *session.Conversation, spi
 }
 
 // runTool prints a tool call, runs it and prints the result. It returns the output
-// that is sent back to the model. While the tool runs, spinner shows its name, the time
-// it has taken and its latest output line.
-func (r *Runner) runTool(ctx context.Context, tc chat.ToolCall, spinner *terminal.Spinner) (string, []chat.Image) {
+// that is sent back to the model, and failed when that output is the tool's error instead.
+// While the tool runs, spinner shows its name, the time it has taken and its latest output
+// line.
+func (r *Runner) runTool(ctx context.Context, tc chat.ToolCall, spinner *terminal.Spinner) (output string, images []chat.Image, failed bool) {
 	toolName := tc.Function.Name
 	toolArgs := tc.Function.Arguments
 	quiet := quietTools[toolName]
 	if !quiet {
 		printExpandedToolCall(toolName, toolArgs)
 	}
+	if ctx.Err() != nil {
+		// The turn was halted while the call's diff was worked out, so the change is not made.
+		return session.CancelledToolResult, nil, false
+	}
 
 	tool, exists := r.Tools[toolName]
 	if !exists {
 		output := fmt.Sprintf("error: unknown tool %q", toolName)
-		printExpandedToolResult(theme.Sanitize(toolName), output)
-		return output, nil
+		printExpandedToolResult(theme.Sanitize(toolName), output, true)
+		return output, nil, true
 	}
 
 	// Accessibility mode reports long-running tools on their own lines; the ticker
@@ -536,7 +571,7 @@ func (r *Runner) runTool(ctx context.Context, tc chat.ToolCall, spinner *termina
 	stopProgress()
 	spinner.Stop()
 
-	output := res.Text
+	output = res.Text
 	if execErr != nil {
 		output = fmt.Sprintf("error: %v", execErr)
 		res.Images = nil
@@ -545,14 +580,14 @@ func (r *Runner) runTool(ctx context.Context, tc chat.ToolCall, spinner *termina
 	audit.Record(toolName, toolArgs, toolDuration, len(output), execErr)
 	// The terminal shows what the model gets; the logs above keep the full size. Bytes that are
 	// not UTF-8 become U+FFFD: the request and the saved conversation are JSON, which cannot
-	// carry them, so one such result would fail every later request and save.
+	// contain them, so one such result would fail every later request and save.
 	output = strings.ToValidUTF8(capToolResult(toolName, output), "\uFFFD")
 	if quiet {
-		printQuietToolResult(toolName, toolArgs, output, len(res.Images) > 0, toolDuration)
+		printQuietToolResult(toolName, toolArgs, output, execErr != nil, len(res.Images) > 0, toolDuration)
 	} else {
-		printExpandedToolResult(toolName, output, toolDuration)
+		printExpandedToolResult(toolName, output, execErr != nil, toolDuration)
 	}
-	return output, res.Images
+	return output, res.Images, execErr != nil
 }
 
 // progressLine makes a tool's output line fit the status line: escape sequences and control
@@ -631,7 +666,7 @@ type turnStats struct {
 	fastSteps  int
 }
 
-// add folds one step's usage into the turn totals. A nil usage is ignored.
+// add adds one step's usage to the turn totals. A nil usage is ignored.
 func (s *turnStats) add(usage *chat.TokenUsage) {
 	if usage == nil {
 		return
@@ -691,16 +726,13 @@ func (s *turnStats) printFooter() {
 		return
 	}
 
-	// Input tokens and cached
 	inputStr := fmt.Sprintf("%s input", FormatNumber(s.lastPromptTokens))
 	if s.lastCachedTokens > 0 {
 		inputStr += fmt.Sprintf(" (%s cached)", theme.Cached(FormatNumber(s.lastCachedTokens)))
 	}
 
-	// Output tokens
 	outputStr := fmt.Sprintf("%s output", FormatNumber(s.sumCompletion))
 
-	// Total tokens
 	var totalStr string
 	if s.totalSteps <= 1 {
 		totalStr = theme.Bold(theme.Muted(fmt.Sprintf("%s total", FormatNumber(s.sumTotalTokens))))
@@ -709,7 +741,6 @@ func (s *turnStats) printFooter() {
 			" " + theme.Steps(s.totalSteps)
 	}
 
-	// Generation speed (tokens per second)
 	var speedStr string
 	if speed := s.speed(); speed > 0 {
 		speedStr = fmt.Sprintf("%.1f tokens/s", speed)
@@ -752,7 +783,8 @@ func FormatDuration(d time.Duration) string {
 	case d < time.Minute:
 		return fmt.Sprintf("%.1fs", d.Seconds())
 	default:
-		// As the status line counts it: a 2h20m turn read as 8400.0s.
+		// A minute or more is written as the status line writes it. In seconds, a turn of 2h20m
+		// would read as 8400.0s.
 		return terminal.FormatElapsed(int(d.Round(time.Second).Seconds()))
 	}
 }
@@ -791,6 +823,14 @@ func FormatCompactNumber(n int) string {
 	default:
 		return fmt.Sprintf("%d.%dM", n/1_000_000, n%1_000_000/100_000)
 	}
+}
+
+// PrintProtocolDetected writes ProtocolDetectedNotice to w on a line of its own, with any running
+// spinner paused so the two do not share a line.
+func PrintProtocolDetected(w io.Writer, provider, api string, saved bool) {
+	terminal.PauseActiveSpinner()
+	fmt.Fprintln(w, theme.Muted(ProtocolDetectedNotice(provider, api, saved)))
+	terminal.ResumeActiveSpinner()
 }
 
 // ProtocolDetectedNotice says which protocol a provider was found to speak and whether the

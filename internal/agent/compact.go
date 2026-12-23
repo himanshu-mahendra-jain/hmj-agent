@@ -23,13 +23,16 @@ type Compaction struct {
 	done   chan struct{}
 	result chat.Message
 	err    error
+	// dropThinking is the conversation's DropInvalidThinking as the request left it. The request
+	// has a copy of its own because the conversation may be saved while it runs.
+	dropThinking bool
 }
 
 // StartCompaction starts compacting conv when it is over session.CompactAtTokens, or when
 // turnErr, the error the turn ended with, is the provider's refusal of a request too long for the
 // model, which the estimate may not foresee on a model with a smaller context window. It returns
-// nil when neither holds or there is nothing to compact. It is called once a turn has ended; a
-// turn compacts itself between its steps (compactMidTurn). The request is made with the
+// nil when neither is the case or there is nothing to compact. It is called once a turn has
+// ended; a turn compacts itself between its steps (compactMidTurn). The request is made with the
 // conversation as it stands, on a client that reports only to the diagnostic log, so it can run
 // while the next prompt is typed; nothing may be appended to conv until Finish has run.
 func (r *Runner) StartCompaction(ctx context.Context, conv *session.Conversation, turnErr error) *Compaction {
@@ -44,13 +47,18 @@ func (r *Runner) StartCompaction(ctx context.Context, conv *session.Conversation
 		tokens: conv.EstimateTokens(),
 		cancel: cancel,
 		done:   make(chan struct{}),
+
+		dropThinking: conv.DropInvalidThinking,
 	}
 	messages := slices.Clone(conv.Messages)
+	// The model is copied as well: /models can change conv.Model while the request runs.
+	model := conv.Model
+	toolDefs := r.toolDefsFor(conv)
 	client := r.Client.Quiet()
-	logging.L().Info("compacting conversation", "model", conv.Model.Model, "tokens", c.tokens, "after_too_long", tooLong)
+	logging.L().Info("compacting conversation", "model", model.Model, "tokens", c.tokens, "after_too_long", tooLong)
 	go func() {
 		defer close(c.done)
-		c.result, c.err = client.Compact(ctx, conv.Model, messages, r.ToolDefs)
+		c.result, c.err = client.Compact(chat.WithThinkingDrop(ctx, &c.dropThinking), model, messages, toolDefs)
 	}()
 	return c
 }
@@ -75,6 +83,7 @@ func (c *Compaction) Finish() {
 		stopHaltListener()
 	}
 
+	c.conv.DropInvalidThinking = c.dropThinking
 	err := c.err
 	if err == nil {
 		err = c.conv.ApplyCompaction(c.result, c.upTo)
@@ -121,7 +130,7 @@ func (r *Runner) compactMidTurn(ctx context.Context, conv *session.Conversation,
 	spinner.SetLabel("compacting the conversation…")
 	spinner.SetDetail("")
 	spinner.Start()
-	compacted, err := r.Client.Compact(ctx, conv.Model, slices.Clone(conv.Messages[:upTo]), r.ToolDefs)
+	compacted, err := r.Client.Compact(chat.WithThinkingDrop(ctx, &conv.DropInvalidThinking), conv.Model, slices.Clone(conv.Messages[:upTo]), r.toolDefsFor(conv))
 	spinner.Stop()
 	if err == nil {
 		err = conv.ApplyCompaction(compacted, upTo)

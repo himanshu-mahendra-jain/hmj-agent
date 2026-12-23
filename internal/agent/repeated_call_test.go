@@ -50,7 +50,7 @@ func TestRepeatedCallIsNoted(t *testing.T) {
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{scriptedTool{[]string{"x", "x", "x", "y"}, new(atomic.Int32)}})
+	runner := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{scriptedTool{[]string{"x", "x", "x", "y"}, new(atomic.Int32)}})
 	conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 	captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "question"); err != nil {

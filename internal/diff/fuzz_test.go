@@ -6,8 +6,9 @@ import (
 	"hmj-agent/v2/internal/diff"
 )
 
-// FuzzDiffText ensures that diff calculations and hunk generation never panic
-// on arbitrary content (multi-byte UTF-8, binary bytes, empty strings, mismatched lines).
+// FuzzDiffText checks that diff calculations and hunk generation never panic on
+// arbitrary content (multi-byte UTF-8, binary bytes, empty strings, mismatched
+// lines).
 func FuzzDiffText(f *testing.F) {
 	f.Add("hello", "world")
 	f.Add("line 1\nline 2\n", "line 1\nline 2 modified\n")

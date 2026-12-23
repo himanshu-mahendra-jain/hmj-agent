@@ -269,4 +269,8 @@ func TestDiffStatSummary(t *testing.T) {
 	if got := d3.StatSummary(); got != "-2 lines" {
 		t.Errorf("StatSummary(0, 2) = %q, want '-2 lines'", got)
 	}
+	// A count of one is a line, not "1 lines".
+	if added, removed := (&File{Added: 1}).StatSummary(), (&File{Removed: 1}).StatSummary(); added != "+1 line" || removed != "-1 line" {
+		t.Errorf("StatSummary of one line = %q and %q, want '+1 line' and '-1 line'", added, removed)
+	}
 }

@@ -51,7 +51,7 @@ func TestNeedsCompactionOnlyOverTheLimit(t *testing.T) {
 	}
 }
 
-// TestNeedsCompactionNotForACompactionAlone checks that a conversation holding only its system
+// TestNeedsCompactionNotForACompactionAlone checks that a conversation with only its system
 // prompt and a compaction is not compacted again, however large its reported size.
 func TestNeedsCompactionNotForACompactionAlone(t *testing.T) {
 	conv := &Conversation{Messages: []chat.Message{{Role: "system", Content: "s"}, summaryMessage("summary")}}
@@ -85,12 +85,15 @@ func TestCanCompactBefore(t *testing.T) {
 
 // TestApplyCompactionReplacesTheCompactedMessages checks that the compaction takes the place of
 // the messages it was made from, right after the system prompt, that messages appended since are
-// kept, that the reported size is forgotten, and that the conversation is marked as changed.
+// kept, that the reported size, the tool definitions and DropInvalidThinking are forgotten, and
+// that the conversation is marked as changed.
 func TestApplyCompactionReplacesTheCompactedMessages(t *testing.T) {
 	conv := chatTurns(3)
 	upTo := len(conv.Messages)
 	conv.Messages = append(conv.Messages, chat.Message{Role: "user", Content: "newer"})
 	conv.SetPromptTokens(500_000)
+	conv.Tools = []chat.ToolDefinition{{Function: chat.FunctionDefinition{Name: "read_file"}}}
+	conv.DropInvalidThinking = true
 
 	if err := conv.ApplyCompaction(summaryMessage("the summary"), upTo); err != nil {
 		t.Fatal(err)
@@ -102,6 +105,9 @@ func TestApplyCompactionReplacesTheCompactedMessages(t *testing.T) {
 	if conv.LastPromptTokens != 0 || conv.TokenMarkIndex != 0 {
 		t.Errorf("reported size kept: %d at %d", conv.LastPromptTokens, conv.TokenMarkIndex)
 	}
+	if conv.Tools != nil || conv.DropInvalidThinking {
+		t.Errorf("tool definitions or DropInvalidThinking kept: %+v, %v", conv.Tools, conv.DropInvalidThinking)
+	}
 	if conv.UpdatedAt.IsZero() {
 		t.Error("UpdatedAt not set by the compaction")
 	}
@@ -111,7 +117,7 @@ func TestApplyCompactionReplacesTheCompactedMessages(t *testing.T) {
 }
 
 // TestApplyCompactionRejectsAShorterConversation checks that a compaction made from more messages
-// than the conversation now has is not applied.
+// than the conversation has when it is applied is refused.
 func TestApplyCompactionRejectsAShorterConversation(t *testing.T) {
 	conv := chatTurns(2)
 	before := len(conv.Messages)

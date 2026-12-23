@@ -28,7 +28,7 @@ const (
 	// jobTailBytes is how much of a job's latest output is kept in memory for reports; the
 	// log file has all of it.
 	jobTailBytes = 64 * 1024
-	// finishedJobLines and finishedJobBytes bound the output a finish notice carries.
+	// finishedJobLines and finishedJobBytes bound the output a finish notice has.
 	finishedJobLines = 20
 	finishedJobBytes = 4 * 1024
 )
@@ -218,7 +218,7 @@ type Job struct {
 	proc *shellProcess
 	out  *jobOutput
 
-	// Guarded by the registry's lock.
+	// The fields below are guarded by the registry's lock.
 	ended    time.Time
 	reported bool // the model has been told how the job ended
 	noWake   bool // stopped by the user: told with their next message, not by waking
@@ -245,8 +245,8 @@ func (j *Job) headline() string {
 	return line
 }
 
-// JobRegistry holds the background jobs of this hmj process. Each conversation numbers its
-// own jobs, and the model reaches only its conversation's.
+// JobRegistry tracks the background jobs of this hmj process. Each conversation numbers its own
+// jobs, and the model reaches only its conversation's.
 type JobRegistry struct {
 	mu      sync.Mutex
 	next    map[string]int // the last job number given out, by owner
@@ -299,7 +299,7 @@ func (r *JobRegistry) adopt(owner, cmdStr string, p *shellProcess, started time.
 
 // newJob numbers a job and opens its log, in the owner's scratch directory under jobs/, or
 // beside the saved command outputs. An owner's first job in this process follows the highest
-// number its jobs/ holds, so a job started after a restart is not taken for an earlier one.
+// number in its jobs/, so a job started after a restart is not taken for an earlier one.
 func (r *JobRegistry) newJob(owner, cmdStr string) *Job {
 	r.mu.Lock()
 	last, seen := r.next[owner]
@@ -368,7 +368,7 @@ func earlierJobLog(owner string, id int) string {
 	return ""
 }
 
-// missing is the error for owner's job id, which the registry does not hold: it gives the log
+// missing is the error for owner's job id, which the registry does not have: it gives the log
 // of a job of that number started before hmj restarted, or else the jobs owner has.
 func (r *JobRegistry) missing(owner string, id int) error {
 	if log := earlierJobLog(owner, id); log != "" {
@@ -621,7 +621,8 @@ func (r *JobRegistry) List() []JobLine {
 	return lines
 }
 
-// Stop stops owner's job id, waiting until it has ended.
+// Stop stops owner's job id, waiting until it has ended and the registry has recorded it, so
+// Running and List no longer count it.
 func (r *JobRegistry) Stop(owner string, id int) error {
 	j := r.get(owner, id)
 	if j == nil {
@@ -630,6 +631,7 @@ func (r *JobRegistry) Stop(owner string, id int) error {
 	if !j.done() {
 		j.proc.stop()
 	}
+	r.waitEnded(j)
 	return nil
 }
 
@@ -644,6 +646,38 @@ func (r *JobRegistry) StopForUser(owner string, id int) error {
 	}
 	r.mu.Unlock()
 	return r.Stop(owner, id)
+}
+
+// DropOwner stops owner's running jobs and removes all of owner's jobs from the registry. It
+// returns how many it stopped. It is for a deleted conversation: nobody is left to be told how
+// its jobs ended, and their logs went with its scratch directory. Jobs with no owner belong to
+// every conversation that has no scratch directory, so they are left alone.
+func (r *JobRegistry) DropOwner(owner string) int {
+	if owner == "" {
+		return 0
+	}
+	r.mu.Lock()
+	var dropped []*Job
+	r.jobs = slices.DeleteFunc(r.jobs, func(j *Job) bool {
+		if j.Owner != owner {
+			return false
+		}
+		dropped = append(dropped, j)
+		return true
+	})
+	delete(r.next, owner)
+	r.mu.Unlock()
+
+	stopped := 0
+	var wg sync.WaitGroup
+	for _, j := range dropped {
+		if !j.done() {
+			stopped++
+			wg.Go(j.proc.stop)
+		}
+	}
+	wg.Wait()
+	return stopped
 }
 
 // StopAll stops every running job, as hmj exits.

@@ -1,12 +1,12 @@
-# Compiled binaries & build outputs
+# The build writes these binaries and outputs.
 /hmj
 *.so
 dist/
 
-# Test coverage & profiling artifacts
+# Test coverage and profiling runs write these files.
 *.out
 *.prof
 /.cover/
 
-# HMJ runtime session data & configuration
+# hmj keeps its config and session data in a .hmj directory.
 .hmj/

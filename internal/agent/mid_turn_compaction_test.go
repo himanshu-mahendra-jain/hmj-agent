@@ -21,7 +21,7 @@ func toolCallReplyAt(name, args string, inputTokens int) http.HandlerFunc {
 	}
 }
 
-// compactRequests counts the requests made to the compact endpoint, which carry no "stream" field.
+// compactRequests counts the requests made to the compact endpoint, which have no "stream" field.
 func compactRequests(p *scriptedProvider) int {
 	n := 0
 	for _, req := range p.Requests() {
@@ -41,7 +41,7 @@ func TestLongTurnIsCompactedBetweenSteps(t *testing.T) {
 		toolCallReplyAt("big", "{}", session.CompactAtTokens+1),
 		textReply("done"))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: 1024}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: 1024}})
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	var err error
@@ -80,7 +80,7 @@ func TestFailedMidTurnCompactionWaitsBeforeRetrying(t *testing.T) {
 	bad := statusReply(http.StatusUnauthorized, `{"error":{"message":"bad key"}}`)
 	p.QueueCompact(bad, bad)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: 1024}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: 1024}})
 	r.Client.RetryConfig = chat.RetryConfig{}
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
@@ -110,7 +110,7 @@ func TestOverflowWithNothingToRemoveIsCompacted(t *testing.T) {
 		t.Chdir(t.TempDir())
 		p := newScriptedProvider(t, overflowReply, textReply("done"))
 		cfg := p.config()
-		r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+		r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 		conv := largeConversation()
 		conv.SetPromptTokens(200_000) // under the limit, as on a model with a smaller window
 
@@ -137,7 +137,7 @@ func TestOverflowWithNothingToRemoveIsCompacted(t *testing.T) {
 		t.Chdir(t.TempDir())
 		p := newScriptedProvider(t, toolCallReply("big", "{}"), overflowReply, textReply("done"))
 		cfg := p.config()
-		r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: 64}})
+		r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: 64}})
 		conv := &session.Conversation{ID: "1", Model: mockModel}
 
 		var err error
@@ -158,7 +158,7 @@ func TestOverflowWithNothingToRemoveIsCompacted(t *testing.T) {
 		t.Chdir(t.TempDir())
 		p := newScriptedProvider(t, overflowReply)
 		cfg := p.config()
-		r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+		r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 		r.Client.RetryConfig = chat.RetryConfig{}
 		conv := &session.Conversation{ID: "1", Model: mockModel}
 

@@ -40,7 +40,7 @@ func readPicture(t *testing.T, name string, data []byte) Result {
 	return res
 }
 
-// stored returns the bytes the image store holds for img.
+// stored returns the bytes the image store has for img.
 func stored(t *testing.T, dir string, img chat.Image) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, img.File))
@@ -159,6 +159,10 @@ func TestReadFileDescribesAPictureItCannotSend(t *testing.T) {
 	res = readPicture(t, "big.webp", webpHeader(4000, 3000))
 	if len(res.Images) != 0 || !strings.Contains(res.Text, "WebP image, 4000×3000") || !strings.Contains(res.Text, "dwebp") {
 		t.Errorf("large WebP: %+v", res)
+	}
+	res = readPicture(t, "zero.gif", []byte("GIF89a\x00\x00\x05\x00\x00\x00\x00;"))
+	if len(res.Images) != 0 || !strings.Contains(res.Text, "GIF image") || !strings.Contains(res.Text, "a size of 0×5") {
+		t.Errorf("GIF of width 0: %+v", res)
 	}
 	// Only the header: the size check comes before the file is read or decoded.
 	ihdr := binary.BigEndian.AppendUint32([]byte("IHDR"), 20000)

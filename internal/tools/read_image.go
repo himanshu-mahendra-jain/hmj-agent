@@ -15,7 +15,7 @@ import (
 
 const (
 	// maxImageSide is the longest side of a picture read_file sends; a larger one is scaled
-	// down. Anthropic accepts at most 2000px a side once a request holds over 20 pictures.
+	// down. Anthropic accepts at most 2000px a side once a request has over 20 pictures.
 	maxImageSide = 2000
 	// maxImageBytes is the largest picture read_file sends: 5MB once base64-encoded, the limit
 	// on Bedrock and Vertex (the Anthropic API takes 10MB).
@@ -43,6 +43,11 @@ func readImage(path, absPath, kind string, size int64) (Result, error) {
 	w, h, err := imageSize(head, mediaType)
 	if err != nil {
 		return Result{}, fmt.Errorf("reading its size: %w", err)
+	}
+	// A GIF or JPEG header may leave a side at 0. A provider refuses such a picture, and with it
+	// every later request of the conversation.
+	if w <= 0 || h <= 0 {
+		return Result{}, fmt.Errorf("its header gives a size of %d×%d", w, h)
 	}
 	about := fmt.Sprintf("%s: %s, %d×%d, %s", path, kind, w, h, formatSize(int(size)))
 

@@ -228,6 +228,9 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, client *http.Client
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
 
 	var data struct {
 		Query *struct {
@@ -259,7 +262,7 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, client *http.Client
 	return results.items, nil
 }
 
-// wikipediaArticleURL is where the English Wikipedia articles live.
+// wikipediaArticleURL is the URL prefix of English Wikipedia's articles.
 const wikipediaArticleURL = "https://en.wikipedia.org/wiki/"
 
 // wikipediaTitlePath keeps the parentheses of a title such as "Go (programming language)" in

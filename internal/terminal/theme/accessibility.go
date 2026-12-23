@@ -17,11 +17,11 @@ var accessibilityEnv = sync.OnceValue(func() bool {
 	return v == "1" || strings.EqualFold(v, "true")
 })
 
-// SetAccessibility forces accessibility mode on or off. Exposed for tests and config.
+// SetAccessibility turns accessibility mode on or off. It is exported for tests and the config.
+// ACCESSIBILITY=1 keeps the mode on regardless of this setting.
 func SetAccessibility(on bool) { accessibilityMode.Store(on) }
 
-// Accessibility reports whether high-contrast / screen-reader accessibility mode is active.
-// SetAccessibility takes precedence over the ACCESSIBILITY environment variable.
+// Accessibility reports whether accessibility mode, meant for screen readers, is active.
 func Accessibility() bool {
 	if accessibilityMode.Load() {
 		return true
@@ -46,8 +46,6 @@ func ASCII(s string) string {
 	}
 	return asciiFallback.Replace(s)
 }
-
-// --- Status lines -----------------------------------------------------------
 
 func OK(s string) string {
 	if Accessibility() {
@@ -84,7 +82,8 @@ func Hint(s string) string {
 	return Style("→ "+s, pal.Muted...)
 }
 
-// ToolBadge returns a vibrant, semantic icon and colored badge for each tool call.
+// ToolBadge returns the label that starts a tool call's line. With colour it is the tool's name
+// after an icon, without colour the name alone, and in accessibility mode "[TOOL name]:".
 func ToolBadge(name string) string {
 	if !enabled {
 		if Accessibility() {

@@ -248,8 +248,8 @@ func callTools(calls ...toolCall) reply {
 	}
 }
 
-// streamForever sends word on its own line every interval until the client goes away,
-// for halt tests. Whole lines, because hmj renders streamed text a line at a time.
+// streamForever sends word on its own line every interval until the client goes away, for halt
+// tests. It sends whole lines, because hmj renders streamed text a line at a time.
 func streamForever(word string, interval time.Duration) reply {
 	return func(w http.ResponseWriter, r *http.Request) {
 		startStream(w)
@@ -305,7 +305,7 @@ func hang() reply {
 	}
 }
 
-// compactedWindow answers a compact request with a window holding one compaction item whose
+// compactedWindow answers a compact request with a window of one compaction item whose
 // encrypted content is encrypted.
 func compactedWindow(encrypted string) reply {
 	return func(w http.ResponseWriter, r *http.Request) {

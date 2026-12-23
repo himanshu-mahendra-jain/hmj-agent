@@ -142,7 +142,7 @@ var tooLongHistory = []Message{
 	{Role: "user", Content: "translate the strings"},
 	{Role: "assistant", Content: "Tamil:", Blocks: []Block{{Type: "thinking", Text: "THOUGHT", Signature: "THINKING-SIG"}},
 		ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: ToolCallFunction{Name: "write_file", Arguments: fmt.Sprintf(`{"content":%q,"path":"tr/ta.txt"}`, strings.Repeat("த", 40_000))}}}},
-	{Role: "tool", ToolCallID: "c1", Content: "successfully wrote 120000 bytes"},
+	{Role: "tool", ToolCallID: "c1", Content: "wrote 120000 bytes"},
 	{Role: "assistant", Content: "[error: prompt is too long]"},
 }
 

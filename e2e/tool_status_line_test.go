@@ -16,7 +16,7 @@ func TestRunningCommandShowsItsLatestOutput(t *testing.T) {
 	e.WriteConfig(p.config())
 	p.Queue(
 		callTool("run_command", map[string]any{
-			// bounded, so a failed test leaves no loop running
+			// The loop is bounded, so a failed test leaves no loop running.
 			"command": "echo compiling-module-a; printf 'Tests:..'; i=0; while [ ! -f release ] && [ $i -lt 400 ]; do i=$((i+1)); sleep 0.05; done; echo; echo finished-ok",
 		}),
 		say("All done."),

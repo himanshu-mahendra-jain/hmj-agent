@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func useBackupDir(t *testing.T, dir string) {
@@ -86,6 +87,44 @@ func TestNoBackupsByDefault(t *testing.T) {
 	}
 }
 
+// Entries that are not files do not use up the number of files kept.
+func TestPruneDirCountsOnlyFiles(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 3 {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("9-dir%d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d-file", i)), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneDir(dir, 2, 100)
+	files, err := filepath.Glob(filepath.Join(dir, "*-file"))
+	if err != nil || len(files) != 2 || filepath.Base(files[0]) != "1-file" {
+		t.Errorf("kept %v, %v; want the 2 newest files", files, err)
+	}
+}
+
+// A path cut to fit the length of a file name is cut between two characters, not within one.
+func TestBackupNameIsCutBetweenCharacters(t *testing.T) {
+	store := t.TempDir()
+	useBackupDir(t, store)
+	for _, pad := range []string{"", "a", "ab"} { // the cut falls on each byte of a 3-byte character
+		if err := writeBackup("/"+strings.Repeat("語", maxBackupNameBytes)+pad, strings.NewReader("old")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := backups(t, store)
+	if len(names) != 3 {
+		t.Errorf("%d backups, want 3", len(names))
+	}
+	for name := range names {
+		if !utf8.ValidString(name) {
+			t.Errorf("name %q is not valid UTF-8", name)
+		}
+	}
+}
+
 // Only the newest maxBackups backups are kept.
 func TestBackupsArePruned(t *testing.T) {
 	store := t.TempDir()
@@ -114,6 +153,55 @@ func TestBackupsArePruned(t *testing.T) {
 	}
 	if !found {
 		t.Error("the newest backup was pruned")
+	}
+}
+
+// write_file backs up a file of any size up to maxBackupBytes, whatever the size of the new content.
+// Without a backup, because the file is over that or cannot be read, the result says so.
+func TestWriteFileBacksUpLargeFiles(t *testing.T) {
+	store := t.TempDir()
+	useBackupDir(t, store)
+	target := filepath.Join(t.TempDir(), "big.bin")
+	for _, tc := range []struct {
+		name     string
+		size     int64
+		mode     os.FileMode
+		backedUp bool
+	}{
+		{"over the size write_file may write", MaxWritableFileSize + 1, 0o644, true},
+		{"over the size of the backup directory", maxBackupBytes + 1, 0o644, false},
+		{"write-only", 10, 0o200, false},
+	} {
+		if tc.mode == 0o200 && os.Geteuid() == 0 {
+			continue // root reads it all the same
+		}
+		if err := os.WriteFile(target, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(target, tc.size); err != nil { // the file takes no space on disk
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+		out := runTool(t, &WriteFileTool{}, map[string]any{"path": target, "content": "new"})
+		if strings.Contains(out, "no backup of the previous content was saved") == tc.backedUp {
+			t.Errorf("%s: result %q, want a warning: %v", tc.name, out, !tc.backedUp)
+		}
+		if info, err := os.Stat(target); err != nil || info.Size() != 3 {
+			t.Errorf("%s: the new content was not written: %v, %v", tc.name, info, err)
+		}
+		// The first file's backup stays the only one.
+		entries, err := os.ReadDir(store)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("%s: backups %v, %v; want one", tc.name, entries, err)
+		}
+		if info, err := entries[0].Info(); err != nil || info.Size() != MaxWritableFileSize+1 {
+			t.Errorf("%s: backup %v, %v; want one of %d bytes", tc.name, info, err, MaxWritableFileSize+1)
+		}
+		if err := os.Chmod(target, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

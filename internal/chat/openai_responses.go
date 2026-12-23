@@ -36,12 +36,12 @@ type InputItem struct {
 }
 
 // BlockResponsesMessage is one message item of a Responses API reply that the model labelled with
-// a phase: Text holds its text and Signature its phase ("commentary" or "final_answer"). The
-// message's Content still holds all its text; these let the items go back as they came, phase
-// and all, which OpenAI says later models need.
+// a phase: Text is its text and Signature its phase ("commentary" or "final_answer"). The
+// message's Content still has all its text; these blocks let the items be sent back as they came,
+// with their phases, which OpenAI asks for from gpt-5.3-codex on.
 const BlockResponsesMessage = "responses_message"
 
-// responsesOutputPart is one part of a function_call_output that carries images.
+// responsesOutputPart is one part of a function_call_output that has images.
 type responsesOutputPart struct {
 	Type     string `json:"type"` // "input_text" or "input_image"
 	Text     string `json:"text,omitempty"`
@@ -92,7 +92,8 @@ type ResponsesRequest struct {
 	Store     bool                `json:"store"`
 	Include   []string            `json:"include,omitempty"`
 	Reasoning *responsesReasoning `json:"reasoning,omitempty"`
-	// MaxOutputTokens caps the generated tokens; it is sent only when the model sets maxOutputTokens.
+	// MaxOutputTokens caps the generated tokens; it is sent only when the model sets
+	// maxOutputTokens.
 	MaxOutputTokens int `json:"max_output_tokens,omitzero"`
 }
 
@@ -188,7 +189,7 @@ func convertMessagesToInputItems(messages []Message) []InputItem {
 	items := make([]InputItem, 0, len(messages))
 	for _, msg := range messages {
 		if b := msg.CompactionBlock(); b != nil {
-			items = append(items, compactedWindowItems(b.Data)...)
+			items = appendCompactedWindow(items, compactedWindowItems(b.Data))
 			continue
 		}
 		switch msg.Role {
@@ -253,7 +254,7 @@ func phasedMessages(msg Message) []InputItem {
 
 // compactedWindowItems returns the items of a compacted window, the JSON array the compact
 // endpoint returned, to be sent as they are. A window that does not decode, which only a damaged
-// session file could hold, gives no items.
+// session file could contain, gives no items.
 func compactedWindowItems(window string) []InputItem {
 	var raw []jsontext.Value
 	if err := json.Unmarshal([]byte(window), &raw); err != nil {
@@ -266,6 +267,72 @@ func compactedWindowItems(window string) []InputItem {
 	return items
 }
 
+// appendCompactedWindow appends window to items, which has the conversation's system prompt. OpenAI
+// asks for a window to be sent back whole, and the compact endpoint may have kept the system prompt
+// in it. The conversation's own copy is then left out, unless it differs, as it does when the
+// project's guidelines changed before the turn after the compaction. It then follows the window,
+// where OpenAI wants updated instructions.
+func appendCompactedWindow(items, window []InputItem) []InputItem {
+	kept, ok := windowSystemPrompt(window)
+	if !ok {
+		return append(items, window...)
+	}
+	out := slices.Clone(window)
+	for _, it := range items {
+		if it.Role != "system" || it.Content != kept {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// windowSystemPrompt returns the text of the last system or developer message in window, the one
+// in force, and false when window has none.
+func windowSystemPrompt(window []InputItem) (string, bool) {
+	for _, it := range slices.Backward(window) {
+		var item struct {
+			Role    string         `json:"role"`
+			Content jsontext.Value `json:"content"`
+		}
+		if json.Unmarshal(it.Raw, &item) != nil || (item.Role != "system" && item.Role != "developer") {
+			continue
+		}
+		var text string
+		if json.Unmarshal(item.Content, &text) == nil {
+			return text, true
+		}
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(item.Content, &parts) != nil {
+			return "", true
+		}
+		for _, part := range parts {
+			text += part.Text
+		}
+		return text, true
+	}
+	return "", false
+}
+
+// responsesRequestFor builds the Responses API payload for one turn.
+func responsesRequestFor(model config.Model, messages []Message, tools []ToolDefinition) ResponsesRequest {
+	req := ResponsesRequest{
+		Model:           model.ID,
+		Input:           convertMessagesToInputItems(messages),
+		Stream:          true,
+		Tools:           responsesTools(tools),
+		MaxOutputTokens: model.MaxOutputTokens,
+	}
+	if model.ThinkingEnabled() {
+		req.Include = []string{"reasoning.encrypted_content"}
+		req.Reasoning = &responsesReasoning{Effort: model.Effort, Summary: "auto"}
+	} else {
+		req.Input = dropReasoningItems(req.Input)
+	}
+	return req
+}
+
 func (c *Client) streamResponsesOnce(
 	ctx context.Context,
 	provider config.Provider,
@@ -275,24 +342,7 @@ func (c *Client) streamResponsesOnce(
 	onReasoning func(string),
 	onDelta func(string),
 ) (Message, *TokenUsage, time.Duration, bool, error) {
-	thinking := model.ThinkingEnabled()
-	inputItems := convertMessagesToInputItems(messages)
-	if !thinking {
-		inputItems = dropReasoningItems(inputItems)
-	}
-	reqPayload := ResponsesRequest{
-		Model:           model.ID,
-		Input:           inputItems,
-		Stream:          true,
-		Tools:           responsesTools(tools),
-		MaxOutputTokens: model.MaxOutputTokens,
-	}
-	if thinking {
-		reqPayload.Include = []string{"reasoning.encrypted_content"}
-		reqPayload.Reasoning = &responsesReasoning{Effort: model.Effort, Summary: "auto"}
-	}
-
-	body, err := encodeRequestBody(reqPayload)
+	body, err := encodeRequestBody(responsesRequestFor(model, messages, tools))
 	if err != nil {
 		return Message{}, nil, 0, false, err
 	}
@@ -316,6 +366,9 @@ func (c *Client) streamResponsesOnce(
 	if err != nil {
 		return Message{}, nil, retryAfter, retryable, err
 	}
+	if !acc.ended {
+		return Message{}, nil, 0, acc.firstToken.IsZero(), errIncompleteStream
+	}
 
 	msg, usage := acc.result()
 	return msg, usage, 0, false, nil
@@ -326,8 +379,12 @@ func (c *Client) streamResponsesOnce(
 type responsesAccumulator struct {
 	startTime time.Time
 	// toolProgress is told about each tool call as the model writes it.
-	toolProgress   toolProgress
+	toolProgress toolProgress
+	// firstToken is when output was first shown, which decides whether a retry would repeat it.
+	// firstOutput is when the first text, reasoning or tool-call event arrived; it times the
+	// response.
 	firstToken     time.Time
+	firstOutput    time.Time
 	contentBuilder strings.Builder
 	toolCallsByID  map[string]*ToolCall
 	toolArgsByID   map[string]*strings.Builder
@@ -337,9 +394,11 @@ type responsesAccumulator struct {
 	callIDByItem map[string]string
 	usage        *TokenUsage
 	finishReason string
-	// reasoning holds the reasoning items of the response, replayed in later turns.
+	// ended is set by the event that ends a complete stream.
+	ended bool
+	// reasoning lists the reasoning items of the response, which are replayed in later turns.
 	reasoning []Block
-	// messages holds the response's message items that came with a phase.
+	// messages lists the response's message items that came with a phase.
 	messages []Block
 }
 
@@ -368,6 +427,7 @@ func newResponsesAccumulator(startTime time.Time) *responsesAccumulator {
 // callbacks as they arrive.
 func (a *responsesAccumulator) handle(evType, data string, onReasoning, onDelta func(string)) error {
 	if data == "[DONE]" {
+		a.ended = true
 		return nil
 	}
 
@@ -399,7 +459,7 @@ func (a *responsesAccumulator) handle(evType, data string, onReasoning, onDelta 
 		}
 	case "response.output_item.added":
 		if ev.Item != nil && ev.Item.Type == "function_call" {
-			a.markFirstToken()
+			a.markOutput()
 			tc := a.toolCall(ev.Item.CallID, ev.Item.Name)
 			if ev.Item.ID != "" {
 				a.callIDByItem[ev.Item.ID] = tc.ID
@@ -407,7 +467,7 @@ func (a *responsesAccumulator) handle(evType, data string, onReasoning, onDelta 
 			a.toolProgress.report(tc.Function.Name, 0)
 		}
 	case "response.function_call_arguments.delta":
-		a.markFirstToken()
+		a.markOutput()
 		tc := a.toolCall(a.resolveCallID(ev.CallID, ev.ItemID), "")
 		a.toolArgsByID[tc.ID].WriteString(ev.Delta)
 		a.toolProgress.report(tc.Function.Name, a.toolArgsByID[tc.ID].Len())
@@ -443,6 +503,7 @@ func (a *responsesAccumulator) handle(evType, data string, onReasoning, onDelta 
 		}
 		return responsesStreamError("", "", data)
 	case "response.completed", "response.done", "response.incomplete":
+		a.ended = true
 		if ev.Response != nil {
 			if ev.Response.Usage != nil {
 				a.usage = ev.Response.Usage
@@ -469,16 +530,23 @@ func responsesStreamError(code, message, data string) error {
 	return err
 }
 
-// markFirstToken records the arrival time of the first model output, once.
+// markOutput records when the model's first output arrived, once.
+func (a *responsesAccumulator) markOutput() {
+	if a.firstOutput.IsZero() {
+		a.firstOutput = time.Now()
+	}
+}
+
+// markFirstToken records when output was first shown, once.
 func (a *responsesAccumulator) markFirstToken() {
+	a.markOutput()
 	if a.firstToken.IsZero() {
 		a.firstToken = time.Now()
 	}
 }
 
-// resolveCallID returns callID when the event carries one. Otherwise it maps the
-// event's output item ID to the call announced for that item, falling back to the
-// most recent tool call.
+// resolveCallID returns callID when the event has one. Otherwise it maps the event's output item
+// ID to the call announced for that item, falling back to the most recent tool call.
 func (a *responsesAccumulator) resolveCallID(callID, itemID string) string {
 	if callID != "" {
 		return callID
@@ -543,8 +611,8 @@ func (a *responsesAccumulator) replaceArgs(callID, args string) {
 func (a *responsesAccumulator) result() (Message, *TokenUsage) {
 	totalDuration := time.Since(a.startTime)
 	var ttft time.Duration
-	if !a.firstToken.IsZero() {
-		ttft = a.firstToken.Sub(a.startTime)
+	if !a.firstOutput.IsZero() {
+		ttft = a.firstOutput.Sub(a.startTime)
 	}
 
 	usage := a.usage
@@ -563,8 +631,8 @@ func (a *responsesAccumulator) result() (Message, *TokenUsage) {
 		}
 		usage.Duration = totalDuration
 		usage.TTFT = ttft
-		if usage.CompletionTokens > 0 && !a.firstToken.IsZero() {
-			genSec := time.Since(a.firstToken).Seconds()
+		if usage.CompletionTokens > 0 && !a.firstOutput.IsZero() {
+			genSec := time.Since(a.firstOutput).Seconds()
 			if genSec > 0 {
 				usage.TokensPerSecond = float64(usage.CompletionTokens) / genSec
 			}

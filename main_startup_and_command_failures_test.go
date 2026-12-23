@@ -274,7 +274,7 @@ func TestRunHealthAnnouncesDetectedProtocol(t *testing.T) {
 	t.Setenv("HMJ_CONFIG", path)
 
 	var stdout, stderr bytes.Buffer
-	if code := runHealth(&stdout, &stderr); code != 0 {
+	if code := runHealth(forcedFlags{}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit code = %d, stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), `[provider auto speaks the responses API; saved "api": "responses" to the config file]`) {
@@ -286,7 +286,7 @@ func TestRunHealthAnnouncesDetectedProtocol(t *testing.T) {
 }
 
 // TestPromptLineShowsEffort checks that the line before each prompt names the effort the
-// requests carry: the configured level, or default when none is set.
+// requests ask for: the configured level, or default when none is set.
 func TestPromptLineShowsEffort(t *testing.T) {
 	a := newReloadApp(t, forcedFlags{})
 	defer a.cancel()
@@ -297,17 +297,8 @@ func TestPromptLineShowsEffort(t *testing.T) {
 		a.cfg.Providers["alpha"] = p
 		a.sm = session.LoadSessionManager("", config.ModelRef{Provider: "alpha", Model: "m1"})
 
-		f, err := os.CreateTemp(t.TempDir(), "stdout")
-		if err != nil {
-			t.Fatal(err)
-		}
-		old := os.Stdout
-		os.Stdout = f
-		a.promptModel()
-		os.Stdout = old
-		f.Close()
-		out, _ := os.ReadFile(f.Name())
-		if line, _, _ := strings.Cut(theme.StripANSI(string(out)), "\n"); line+"\n" != want {
+		out := captureStdout(t, func() { a.promptModel() })
+		if line, _, _ := strings.Cut(theme.StripANSI(out), "\n"); line+"\n" != want {
 			t.Errorf("effort %q: prompt line %q, want %q", effort, line, want)
 		}
 	}

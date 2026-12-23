@@ -56,7 +56,7 @@ func TestSlashMenu(t *testing.T) {
 		s.Quit()
 	})
 	t.Run("typed in one burst", func(t *testing.T) {
-		// Regression: the menu flushed the keys after "/" that arrived before it drew.
+		// Keys that follow "/" before the menu is drawn must reach the menu.
 		t.Parallel()
 		_, s := start(t, newProvider(t))
 		s.Type("/shortcuts\r")
@@ -140,7 +140,7 @@ func TestFileToolsTurn(t *testing.T) {
 			t.Errorf("audit log has no %s entry", tool)
 		}
 	}
-	// The session file holds the whole turn.
+	// The session file has the whole turn.
 	data, err := os.ReadFile(conversationFile(e.Sessions, "1"))
 	if err != nil || !jsontext.Value(data).IsValid() || !strings.Contains(string(data), "All steps completed.") {
 		t.Errorf("session file missing or incomplete: %v", err)
@@ -457,7 +457,9 @@ func TestHealth(t *testing.T) {
 		s := e.Start("--health")
 		s.Expect("HTTP 402")
 		s.Expect("0/1 models healthy")
-		s.Wait()
+		if code := s.Wait(); code != 1 {
+			t.Errorf("exit status %d with a failing model, want 1", code)
+		}
 	})
 }
 
@@ -549,7 +551,7 @@ func TestProviderErrors(t *testing.T) {
 		t.Parallel()
 		p := newProvider(t)
 		_, s := start(t, p)
-		// A proxy's plain-text answer carries the bytes themselves, not JSON's \u001b.
+		// A proxy's plain-text answer has the bytes themselves, not JSON's \u001b.
 		p.Queue(httpError(402, "out of credits\x1b]52;c;cHduZWQ=\a\x1b]0;pwned\a\x1b[2J"))
 		s.Type("hi\r")
 		s.Expect("out of credits")

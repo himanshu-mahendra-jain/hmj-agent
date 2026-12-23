@@ -19,9 +19,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
-// Sentinel errors for model lookups; check them with errors.Is.
+// These errors report a failed model lookup. Callers check them with errors.Is.
 var (
 	ErrUnknownProvider    = errors.New("unknown provider")
 	ErrModelNotConfigured = errors.New("model not configured")
@@ -32,9 +33,9 @@ var (
 // with uncommitted changes, or without build info (go run, go test).
 const devVersion = "dev"
 
-// VersionString returns the version reported by --version with the VCS revision recorded in
-// the build info, if any, e.g. "1.0.3 (1eea0d8)" or "dev (1eea0d8, dirty)". The version comes
-// from the git tag go build stamps into the binary; the source holds no version number.
+// VersionString returns the version reported by --version with the VCS revision recorded in the
+// build info, if any, e.g. "1.0.3 (1eea0d8)" or "dev (1eea0d8, dirty)". The version comes from the
+// git tag go build stamps into the binary; the source contains no version number.
 func VersionString() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -77,12 +78,13 @@ func formatVersion(base string, settings []debug.BuildSetting) string {
 	return base + " (" + meta + ")"
 }
 
-// Config is the parsed configuration file: whether accessibility and high-contrast modes are
-// on, and the providers keyed by name.
+// Config is the parsed configuration file: whether the accessibility, high-contrast and
+// light-background display modes are on, and the providers keyed by name.
 type Config struct {
-	Accessibility bool                `json:"accessibility,omitempty"`
-	HighContrast  bool                `json:"highContrast,omitempty"`
-	Providers     map[string]Provider `json:"providers"`
+	Accessibility   bool                `json:"accessibility,omitempty"`
+	HighContrast    bool                `json:"highContrast,omitempty"`
+	LightBackground bool                `json:"lightBackground,omitempty"`
+	Providers       map[string]Provider `json:"providers"`
 }
 
 // Provider is an API endpoint with its base URL, API key, wire protocol and the models it serves.
@@ -93,7 +95,7 @@ type Provider struct {
 	Models  []Model `json:"models"`
 }
 
-// Wire protocol identifiers for Provider.API.
+// These are the wire protocols that Provider.API may name.
 const (
 	APIResponses   = "responses"   // OpenAI Responses API (POST /responses)
 	APICompletions = "completions" // OpenAI Chat Completions (POST /chat/completions), spoken by most local servers
@@ -101,13 +103,13 @@ const (
 	APIGemini      = "gemini"      // Google Gemini Interactions API (POST /v1beta/interactions)
 )
 
-// geminiHost is the hostname of Google's native Gemini API. Its OpenAI-compat
-// endpoint lives under the same host with an /openai path segment, and the
-// Interactions API lives under the same host at /v1beta/interactions.
+// geminiHost is the hostname of Google's native Gemini API. Its OpenAI-compatible endpoint is on
+// the same host under an /openai path segment, and the Interactions API is on the same host at
+// /v1beta/interactions.
 const geminiHost = "generativelanguage.googleapis.com"
 
-// Sources reported by Provider.WireAPISource. The chat package adds "probed" for a protocol
-// found by probing the endpoint.
+// These are the sources that Provider.WireAPISource reports. The chat package adds "probed" for a
+// protocol found by probing the endpoint.
 const (
 	SourceExplicit = "explicit" // the provider's "api" field
 	SourceURL      = "url"      // a rule on the base URL
@@ -120,13 +122,15 @@ func (p Provider) WireAPI() string {
 	return api
 }
 
-// WireAPISource resolves the wire protocol and reports where it came from. An explicit
-// "api" field wins (case-insensitive; LoadConfig has checked it) and source is "explicit". When it is empty the base
-// URL is inspected: a Google Generative Language URL selects Gemini, or Chat Completions when
-// it targets the /openai compat path (which only supports chat completions); an Anthropic base
-// URL or a /messages suffix selects Anthropic; a /chat/completions suffix selects Chat
-// Completions; each of these has source "url". Anything else defaults to the OpenAI Responses
-// API with source "default", the only case where the endpoint may be probed.
+// WireAPISource resolves the wire protocol and reports where it came from. An explicit "api" field
+// takes precedence, with source "explicit"; its case is ignored, and LoadConfig has checked its
+// value. When the field is empty the base URL decides, with source "url". A Google Generative
+// Language URL selects Gemini, or Chat Completions when it targets the /openai compatibility path,
+// which supports only chat completions. A /chat/completions or /completions suffix names the
+// endpoint, so it selects Chat Completions whatever comes before it, such as the /anthropic of a
+// proxy's route. "anthropic" anywhere else in the URL, or a /messages suffix, selects Anthropic.
+// Anything else defaults to the OpenAI Responses API with source "default", the only case where
+// the endpoint may be probed.
 func (p Provider) WireAPISource() (api, source string) {
 	if api := strings.ToLower(strings.TrimSpace(p.API)); api != "" {
 		return api, SourceExplicit
@@ -138,10 +142,10 @@ func (p Provider) WireAPISource() (api, source string) {
 			return APICompletions, SourceURL
 		}
 		return APIGemini, SourceURL
-	case strings.Contains(trimmed, "anthropic") || strings.HasSuffix(trimmed, "/messages"):
-		return APIAnthropic, SourceURL
 	case strings.HasSuffix(trimmed, "/chat/completions") || strings.HasSuffix(trimmed, "/completions"):
 		return APICompletions, SourceURL
+	case strings.Contains(trimmed, "anthropic") || strings.HasSuffix(trimmed, "/messages"):
+		return APIAnthropic, SourceURL
 	}
 	return APIResponses, SourceDefault
 }
@@ -162,6 +166,10 @@ type Model struct {
 	// provider and keeps it in the transcript; "off" sends no reasoning parameters, for models or
 	// compatible endpoints that reject them.
 	Thinking string `json:"thinking,omitempty"`
+	// ThinkingDisplay "titles" asks Anthropic for short titles of what the model is working on in
+	// place of summaries of its reasoning. Unset means summaries. Titles are a beta feature that a
+	// compatible endpoint may reject. Other protocols ignore the option.
+	ThinkingDisplay string `json:"thinkingDisplay,omitempty"`
 	// Speed "fast" asks Anthropic for fast mode: faster output at premium pricing, on the models
 	// that offer it. Unset means standard speed. Other protocols ignore it.
 	Speed string `json:"speed,omitempty"`
@@ -187,16 +195,21 @@ type ModelRef struct {
 	Model    string `json:"model"`
 }
 
-// DefaultSessionDir returns the session directory, which holds the conversations of the
-// project. If HMJ_SESSIONS is explicitly set, it takes precedence. Otherwise it is a
-// deterministic project-scoped directory, ~/.hmj/projects/<project-slug>, based on the current
-// workspace root.
+// DefaultSessionDir returns the session directory, which contains the conversations of the project.
+// HMJ_SESSIONS names it when set. Otherwise it is ~/.hmj/projects/<project-slug>, where the slug is
+// derived from the project root, so every run in a project uses the same directory.
 func DefaultSessionDir() string {
 	if path := os.Getenv("HMJ_SESSIONS"); path != "" {
 		return path
 	}
 
-	root := findProjectRoot()
+	var root string
+	if wd, err := os.Getwd(); err == nil {
+		root = findProjectRoot(wd, func(path string) bool {
+			_, err := os.Stat(path)
+			return err == nil
+		})
+	}
 	if realRoot, err := filepath.EvalSymlinks(root); err == nil && realRoot != "" {
 		root = realRoot
 	}
@@ -209,17 +222,13 @@ func DefaultSessionDir() string {
 	return filepath.Join(dir, "projects", slug)
 }
 
-// findProjectRoot discovers the root of the project by checking for a .git entry
-// (directory for standard clones, or pointer file for git worktrees/submodules)
-// starting from the current working directory upwards, or falls back to cwd.
-func findProjectRoot() string {
-	wd, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
+// findProjectRoot returns the nearest directory, from the working directory wd upwards, that has a
+// .git entry: a directory in an ordinary clone, a file in a worktree or submodule. Without one it
+// returns wd. exists reports whether there is a file or directory at a path.
+func findProjectRoot(wd string, exists func(path string) bool) string {
 	dir := wd
 	for {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		if exists(filepath.Join(dir, ".git")) {
 			return dir
 		}
 		parent := filepath.Dir(dir)
@@ -263,7 +272,7 @@ func DefaultConfigPath() string {
 	return primary
 }
 
-// ErrEmptyConfig reports a config file that exists but holds nothing.
+// ErrEmptyConfig reports a config file that exists but is empty.
 var ErrEmptyConfig = errors.New("config file is empty")
 
 // LoadConfig reads and validates the config file at path. A key hmj does not know, such as a
@@ -296,16 +305,22 @@ var validEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh",
 // validThinking are the values a model's thinking option may take.
 var validThinking = []string{"", "adaptive", "off"}
 
+// validThinkingDisplays are the values a model's thinkingDisplay option may take.
+var validThinkingDisplays = []string{"", "titles"}
+
 // validSpeeds are the values a model's speed option may take.
 var validSpeeds = []string{"", "fast"}
 
-// validate checks that every provider has a base URL and a known wire protocol, and that every
-// model's effort, thinking, speed and output limit are valid.
+// validate checks that every provider has an HTTP base URL and a known wire protocol, and that
+// every model has an ID of its own within the provider and valid options.
 func (c Config) validate() error {
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
 		p := c.Providers[name]
 		if p.BaseURL == "" {
 			return errors.New("provider " + name + " has no baseUrl")
+		}
+		if u, err := url.Parse(p.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("provider %s has an invalid baseUrl %q (it must be an http:// or https:// address)", name, p.BaseURL)
 		}
 		if api := strings.ToLower(strings.TrimSpace(p.API)); api != "" {
 			switch api {
@@ -314,12 +329,24 @@ func (c Config) validate() error {
 				return fmt.Errorf("provider %s has unknown api %q (valid options: %s, %s, %s, %s)", name, p.API, APIResponses, APICompletions, APIAnthropic, APIGemini)
 			}
 		}
+		seen := make(map[string]bool, len(p.Models))
 		for _, m := range p.Models {
+			if m.ID == "" {
+				return fmt.Errorf("provider %s has a model without an id", name)
+			}
+			// A model is chosen by its ID, so a second entry with the same one could never be used.
+			if seen[m.ID] {
+				return fmt.Errorf("provider %s lists model %s twice", name, m.ID)
+			}
+			seen[m.ID] = true
 			if m.Effort != "" && !slices.Contains(validEfforts, m.Effort) {
 				return fmt.Errorf("provider %s model %s has unknown effort %q (valid options: %s)", name, m.ID, m.Effort, strings.Join(validEfforts, ", "))
 			}
 			if !slices.Contains(validThinking, m.Thinking) {
 				return fmt.Errorf("provider %s model %s has unknown thinking %q (valid options: adaptive, off)", name, m.ID, m.Thinking)
+			}
+			if !slices.Contains(validThinkingDisplays, m.ThinkingDisplay) {
+				return fmt.Errorf("provider %s model %s has unknown thinkingDisplay %q (valid options: titles)", name, m.ID, m.ThinkingDisplay)
 			}
 			if !slices.Contains(validSpeeds, m.Speed) {
 				return fmt.Errorf("provider %s model %s has unknown speed %q (valid options: fast)", name, m.ID, m.Speed)
@@ -346,7 +373,8 @@ func CreateStarterConfig(path string, template []byte) error {
 	if fi, err := f.Stat(); err != nil || fi.Size() > 0 {
 		return errors.Join(cmp.Or(err, fs.ErrExist), f.Close())
 	}
-	// An empty file that already existed keeps its mode from before; the key goes in here.
+	// An empty file that existed before the call keeps its old mode, so the mode is set here: the
+	// user's API key goes into this file.
 	if err := f.Chmod(0o600); err != nil {
 		return errors.Join(err, f.Close())
 	}
@@ -369,8 +397,8 @@ func UnsetKeyVars(cfg Config) []string {
 	return notes
 }
 
-// ReloadConfig reloads configuration from path. If loading fails or results
-// in no providers, the current configuration is retained and an error is returned.
+// ReloadConfig reloads configuration from path. If loading fails or results in no providers or no
+// models, the current configuration is retained and an error is returned.
 func ReloadConfig(path string, current Config) (Config, error) {
 	newCfg, err := LoadConfig(path)
 	if err != nil {
@@ -378,6 +406,9 @@ func ReloadConfig(path string, current Config) (Config, error) {
 	}
 	if len(newCfg.Providers) == 0 {
 		return current, errors.New("no providers configured in " + path)
+	}
+	if len(newCfg.AllModels()) == 0 {
+		return current, errors.New("no models configured in " + path)
 	}
 	return newCfg, nil
 }
@@ -552,10 +583,9 @@ func ResolveAPIKey(value string) string {
 	return value
 }
 
-// SecurityWarnings lists the ways the config at path could expose an API key: the
-// file is readable by other users while it holds a literal key (not a $VAR
-// reference), or a provider sends a key over plain HTTP to a host other than this
-// machine.
+// SecurityWarnings lists the ways the config at path could expose an API key: the file is readable
+// by other users while it contains a literal key (not a $VAR reference), or a provider sends a key
+// over plain HTTP to a host other than this machine.
 func SecurityWarnings(path string, cfg Config) []string {
 	var warnings []string
 	names := slices.Sorted(maps.Keys(cfg.Providers))
@@ -564,7 +594,7 @@ func SecurityWarnings(path string, cfg Config) []string {
 		return key != "" && !strings.HasPrefix(string(key), "$")
 	})
 	if fi, err := os.Stat(path); err == nil && literal && fi.Mode().Perm()&0o077 != 0 {
-		warnings = append(warnings, fmt.Sprintf("%s holds an API key and is readable by other users (mode %04o); run: chmod 600 %s",
+		warnings = append(warnings, fmt.Sprintf("%s contains an API key and is readable by other users (mode %04o); run: chmod 600 %s",
 			path, fi.Mode().Perm(), path))
 	}
 	for _, name := range names {
@@ -590,12 +620,19 @@ func isLoopbackHost(host string) bool {
 // ErrProviderAPISet reports that the provider already has an "api" field.
 var ErrProviderAPISet = errors.New("provider already sets \"api\"")
 
+// setProviderAPIMu makes SetProviderAPI's read, change and write of the file one step. A health
+// check probes several providers at the same time, and without it one result would overwrite
+// another.
+var setProviderAPIMu sync.Mutex
+
 // SetProviderAPI writes "api": api into the named provider's object in the config file at
 // path, so a protocol found by probing is not probed again. Everything else in the file is
 // kept byte for byte: the user's key order, spacing and indentation. The provider must exist
 // and must not already set "api". The rewritten file must load as a valid config before it
 // replaces the original, which keeps its permissions.
 func SetProviderAPI(path, provider, api string) error {
+	setProviderAPIMu.Lock()
+	defer setProviderAPIMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -623,8 +660,8 @@ func SetProviderAPI(path, provider, api string) error {
 	out.Write(rest)
 
 	var cfg Config
-	// An existing "api" member was refused above, so a failure here is the file's own: the
-	// partly decoded provider holds the inserted "api" and says nothing about it.
+	// An existing "api" member was refused above, so the inserted one is not a duplicate and a
+	// failure here comes from the file's own content.
 	if err := json.Unmarshal(out.Bytes(), &cfg); err != nil {
 		return fmt.Errorf("%s: rewritten config does not parse: %w", path, err)
 	}
@@ -684,8 +721,13 @@ func memberIndent(rest []byte) (string, bool) {
 }
 
 // writeFilePreservingMode replaces the file at path atomically, keeping its permissions
-// (0600 for a file that does not exist).
+// (0600 for a file that does not exist). When path is a symbolic link, the file it points to is
+// the one replaced: a config kept in a dotfiles directory is linked into place, and a rename
+// over the link would leave that directory with the old content and the link gone.
 func writeFilePreservingMode(path string, data []byte) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
 	mode := os.FileMode(0o600)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
@@ -695,8 +737,12 @@ func writeFilePreservingMode(path string, data []byte) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once renamed
+	defer os.Remove(tmpName) // This does nothing once the rename has moved the file.
 	if _, err := tmp.Write(data); err != nil {
+		return errors.Join(err, tmp.Close())
+	}
+	// Without the sync, a power cut just after the rename could leave the config empty.
+	if err := tmp.Sync(); err != nil {
 		return errors.Join(err, tmp.Close())
 	}
 	if err := tmp.Close(); err != nil {

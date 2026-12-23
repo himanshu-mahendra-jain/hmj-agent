@@ -11,7 +11,7 @@ import (
 )
 
 // slowServer sends headers and the first part of the body at once, then waits for the client
-// to give up; withHeaders false holds back the headers too.
+// to give up; with withHeaders false it does not send the headers either.
 func slowServer(t *testing.T, withHeaders bool) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// promptRow returns the row holding the prompt glyph followed by text, or -1.
+// promptRow returns the row with the prompt glyph followed by text, or -1.
 func promptRow(v *vtScreen, text string) int { return v.RowOf("> " + text) }
 
 // TestPromptCursorAfterTab types a Tab between two letters. Whatever the Tab looks like on
-// screen, the cursor must sit right after the last character typed, not inside the gap.
+// screen, the cursor must be right after the last character typed, not inside the gap.
 func TestPromptCursorAfterTab(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)
@@ -157,10 +157,10 @@ func TestLongLineEditedInTheMiddle(t *testing.T) {
 	s.Quit()
 }
 
-// TestBracketedPasteIsSanitized pastes text holding colour codes, a screen-clearing
-// sequence, a title-setting OSC string, Backspace and BEL bytes, a Tab and newlines. The
-// paste is text: none of it may run as a key or reach the terminal as a control sequence,
-// and the prompt stays one prompt until Enter is pressed.
+// TestBracketedPasteIsSanitized pastes text with colour codes, a screen-clearing sequence,
+// a title-setting OSC string, Backspace and BEL bytes, a Tab and newlines. The paste is
+// text: none of it may run as a key or reach the terminal as a control sequence, and the
+// prompt stays one prompt until Enter is pressed.
 func TestBracketedPasteIsSanitized(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

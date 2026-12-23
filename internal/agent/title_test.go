@@ -16,9 +16,9 @@ import (
 	"hmj-agent/v2/internal/session"
 )
 
-// titleServer is a fake Responses provider. Requests carrying the title instruction get titleStatus
-// and titleText; every other request is a turn and gets the answer "The answer". It records the body
-// of every request.
+// titleServer is a fake Responses provider. Requests with the title instruction get titleStatus and
+// titleText; every other request is a turn and gets the answer "The answer". It records the body of
+// every request.
 type titleServer struct {
 	*httptest.Server
 	titleStatus int
@@ -81,7 +81,7 @@ func titleTestRunner(ts *titleServer) (*Runner, config.ModelRef) {
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: ts.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	return NewRunnerWithTools(chat.NewClient(cfg), cfg, nil), config.ModelRef{Provider: "p", Model: "m"}
+	return NewRunnerWithTools(chat.NewClient(cfg), nil), config.ModelRef{Provider: "p", Model: "m"}
 }
 
 // TestTitleRequestCarriesNoGuidelinesOrTools checks that the title request sends neither the system
@@ -90,7 +90,7 @@ func titleTestRunner(ts *titleServer) (*Runner, config.ModelRef) {
 func TestTitleRequestCarriesNoGuidelinesOrTools(t *testing.T) {
 	ts := newTitleServer(t, 0, "Login redirect fix")
 	runner, ref := titleTestRunner(ts)
-	conv := &session.Conversation{Name: "conversation-1", Model: ref}
+	conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 	prompt := strings.Repeat("é", 1500) + "ENDMARK"
 
 	captureOutput(t, func() {
@@ -169,7 +169,7 @@ func TestTitleSettings(t *testing.T) {
 }
 
 // TestSlowTitleRequestTimesOut checks that a provider that never answers the title request does not
-// hold up the turn past titleTimeout, and that the heuristic name stays.
+// delay the turn past titleTimeout, and that the heuristic name stays.
 func TestSlowTitleRequestTimesOut(t *testing.T) {
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +192,7 @@ func TestSlowTitleRequestTimesOut(t *testing.T) {
 	t.Cleanup(func() { titleTimeout = old })
 
 	runner, ref := titleTestRunner(&titleServer{Server: server})
-	conv := &session.Conversation{Name: "conversation-1", Model: ref}
+	conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 	start := time.Now()
 	captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "fix the login redirect"); err != nil {
@@ -212,7 +212,7 @@ func TestSlowTitleRequestTimesOut(t *testing.T) {
 func TestAITitleReplacesHeuristicAfterFirstTurn(t *testing.T) {
 	ts := newTitleServer(t, 0, "\"Login redirect fix.\"")
 	runner, ref := titleTestRunner(ts)
-	conv := &session.Conversation{Name: "conversation-1", Model: ref}
+	conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 
 	captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "fix the login redirect bug"); err != nil {
@@ -228,11 +228,12 @@ func TestAITitleReplacesHeuristicAfterFirstTurn(t *testing.T) {
 	}
 }
 
-// TestUserRenameIsNeverOverwritten checks that a name the user chose is kept and no title is requested.
+// TestUserRenameIsNeverOverwritten checks that a name the user chose is kept and no title is
+// requested.
 func TestUserRenameIsNeverOverwritten(t *testing.T) {
 	ts := newTitleServer(t, 0, "Generated")
 	runner, ref := titleTestRunner(ts)
-	conv := &session.Conversation{Name: "conversation-1", Model: ref}
+	conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 	conv.MaybeAutoTitle("fix the login redirect bug")
 	conv.Name = "My name"
 	conv.AutoTitled = false
@@ -255,7 +256,7 @@ func TestUserRenameIsNeverOverwritten(t *testing.T) {
 func TestTitleGeneratedOnlyOnFirstTurn(t *testing.T) {
 	ts := newTitleServer(t, 0, "Login redirect fix")
 	runner, ref := titleTestRunner(ts)
-	conv := &session.Conversation{Name: "conversation-1", Model: ref}
+	conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 
 	captureOutput(t, func() {
 		for _, input := range []string{"fix the login redirect bug", "and add a test"} {
@@ -273,7 +274,8 @@ func TestTitleGeneratedOnlyOnFirstTurn(t *testing.T) {
 	}
 }
 
-// TestTitleFailureKeepsHeuristic checks that a provider error or an empty reply leaves the heuristic name.
+// TestTitleFailureKeepsHeuristic checks that a provider error or an empty reply leaves the
+// heuristic name.
 func TestTitleFailureKeepsHeuristic(t *testing.T) {
 	const prompt = "fix the login redirect bug"
 	cases := []struct {
@@ -288,7 +290,7 @@ func TestTitleFailureKeepsHeuristic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := newTitleServer(t, tc.status, tc.reply)
 			runner, ref := titleTestRunner(ts)
-			conv := &session.Conversation{Name: "conversation-1", Model: ref}
+			conv := &session.Conversation{ID: "1", Name: "conversation-1", Model: ref}
 
 			captureOutput(t, func() {
 				if err := runner.Run(context.Background(), conv, prompt); err != nil {

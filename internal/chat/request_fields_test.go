@@ -142,8 +142,8 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 }
 
 // TestResponsesMessagePhasesRoundTrip checks that message items the model labelled with a phase
-// are kept with it and sent back as separate items, phase and all, while the message's Content
-// holds all its text; a reply without phases goes back as one message, as before.
+// are kept with it and sent back as separate items with their phases, while the message's Content
+// has all its text; a reply without phases goes back as one message.
 func TestResponsesMessagePhasesRoundTrip(t *testing.T) {
 	sse := `event: response.output_text.delta
 data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Reading the file."}
@@ -258,6 +258,7 @@ func TestGeminiGenerationConfig(t *testing.T) {
 		{"medium effort", config.Model{ID: "m", Effort: "medium"}, `"generation_config":{"thinking_level":"medium","thinking_summaries":"auto"}`, "max_output_tokens"},
 		{"xhigh is kept", config.Model{ID: "m", Effort: "xhigh"}, `"generation_config":{"thinking_level":"xhigh","thinking_summaries":"auto"}`, "max_output_tokens"},
 		{"max maps to xhigh", config.Model{ID: "m", Effort: "max"}, `"generation_config":{"thinking_level":"xhigh","thinking_summaries":"auto"}`, "max_output_tokens"},
+		{"minimal is kept", config.Model{ID: "m", Effort: "minimal"}, `"generation_config":{"thinking_level":"minimal","thinking_summaries":"auto"}`, "max_output_tokens"},
 		{"none maps to low", config.Model{ID: "m", Effort: "none"}, `"generation_config":{"thinking_level":"low","thinking_summaries":"auto"}`, "minimal"},
 		{"unset", config.Model{ID: "m"}, `"generation_config":{"thinking_summaries":"auto"}`, "thinking_level"},
 	}

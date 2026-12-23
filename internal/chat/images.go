@@ -12,11 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
+
+	"hmj-agent/v2/internal/logging"
 )
 
-// Image is a picture a tool result carries for the model to see. Its bytes live in the image
-// store under File, a name made of their SHA-256, so the conversation file holds only this
-// reference and a picture read twice is stored once.
+// Image is a picture in a tool result for the model to see. Its bytes are in the image store
+// under File, a name made of their SHA-256, so the conversation file has only this reference
+// and a picture read twice is stored once.
 type Image struct {
 	File      string `json:"file"`
 	MediaType string `json:"media_type"`
@@ -27,8 +30,9 @@ type Image struct {
 	Source string `json:"source,omitempty"`
 }
 
-// maxStoredImages and maxImageStoreBytes bound the image store; the oldest go first. A
-// conversation whose pictures were pruned gets a note in their place. Tests lower them.
+// maxStoredImages and maxImageStoreBytes bound the image store; the oldest pictures are
+// removed first. A conversation whose pictures were pruned gets a note in their place. Tests
+// lower them.
 var (
 	maxStoredImages    = 500
 	maxImageStoreBytes = int64(1024 * 1024 * 1024)
@@ -39,7 +43,7 @@ var (
 	imageStoreDir string
 )
 
-// SetImageDir sets the directory that holds the images tool results carry. Without one,
+// SetImageDir sets the directory where the images of tool results are stored. Without one,
 // StoreImage fails and tools describe a picture in text instead.
 func SetImageDir(dir string) {
 	imageStoreMu.Lock()
@@ -74,11 +78,22 @@ func StoreImage(data []byte, mediaType string, width, height int, source string)
 			return Image{}, err
 		}
 		_, werr := tmp.Write(data)
-		cerr := tmp.Close()
-		if err := cmp.Or(werr, cerr, os.Rename(tmp.Name(), path)); err != nil {
+		// The file is renamed only once it is written whole: a cut-short file under the
+		// picture's hash would be taken for the picture by every later call.
+		err = cmp.Or(werr, tmp.Close())
+		if err == nil {
+			err = os.Rename(tmp.Name(), path)
+		}
+		if err != nil {
 			return Image{}, errors.Join(err, removeIfPresent(tmp.Name()))
 		}
 		pruneImages(imageStoreDir, name)
+	} else {
+		// Pruning removes the pictures stored first, and this one is in use again.
+		now := time.Now()
+		if err := os.Chtimes(path, now, now); err != nil {
+			logging.L().Warn("stored picture's time not updated", "file", name, "error", err.Error())
+		}
 	}
 	return Image{File: name, MediaType: mediaType, Width: width, Height: height, Source: source}, nil
 }

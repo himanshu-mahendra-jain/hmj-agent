@@ -182,7 +182,7 @@ func (m *accessibleMenu) run() (SelectItem, bool, error) {
 		if err != nil && line == "" {
 			if errors.Is(err, io.EOF) {
 				// Ctrl+D cancels the menu like an empty line. Reported as an error, it would
-				// read as a failed command; if the input really ended, the prompt sees it next.
+				// read as a failed command. If the input has ended, the prompt sees that next.
 				return SelectItem{}, false, nil
 			}
 			return SelectItem{}, false, err

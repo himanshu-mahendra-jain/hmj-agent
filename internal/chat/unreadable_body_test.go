@@ -69,9 +69,9 @@ func TestProbeModelNotesAnUnreadableErrorBody(t *testing.T) {
 // part that arrived.
 func TestProbeRouteReportsAnUnreadableBody(t *testing.T) {
 	url := cutOffServer(t, http.StatusBadRequest, `{"err`)
-	outcome, status, err := NewClient(config.Config{}).probeRoute(context.Background(), probeCandidate{api: config.APIAnthropic, url: url + "/v1/messages"}, "")
-	if err == nil || outcome != probeUnknown || status != http.StatusBadRequest {
-		t.Errorf("probeRoute = (%v, %d, %v), want unknown with the read error", outcome, status, err)
+	outcome, status, connected, err := NewClient(config.Config{}).probeRoute(context.Background(), probeCandidate{api: config.APIAnthropic, url: url + "/v1/messages"}, "")
+	if err == nil || !connected || outcome != probeUnknown || status != http.StatusBadRequest {
+		t.Errorf("probeRoute = (%v, %d, connected %v, %v), want unknown, connected, with the read error", outcome, status, connected, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package terminal
 import (
 	"bufio"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -122,6 +123,17 @@ func TestParseCellsAndAlignment(t *testing.T) {
 	}
 	if got := parseCells("a | b"); len(got) != 2 {
 		t.Errorf("parseCells without outer pipes = %q", got)
+	}
+	// An escaped pipe stays in its cell, without its backslash, also inside a code span.
+	for line, want := range map[string][]string{
+		"| `grep 'a\\|b' f` | matches a or b |": {"`grep 'a|b' f`", "matches a or b"},
+		"| a \\| b | c |":                       {"a | b", "c"},
+		"| a | ends with \\|":                   {"a", "ends with |"},
+		"||":                                    {""},
+	} {
+		if got := parseCells(line); !slices.Equal(got, want) {
+			t.Errorf("parseCells(%q) = %q, want %q", line, got, want)
+		}
 	}
 	cases := map[string]Alignment{":---": AlignLeft, "---:": AlignRight, ":--:": AlignCenter, "---": AlignLeft}
 	for cell, want := range cases {

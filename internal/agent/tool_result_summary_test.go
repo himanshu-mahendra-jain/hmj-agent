@@ -43,6 +43,9 @@ func TestSummarizeToolResult(t *testing.T) {
 		{"grep", `{"pattern":"x","output_mode":"content"}`, "a.go:2:x\n[stopped after 1 lines; there are more matches: narrow the pattern, path or glob, or raise head_limit]", false, "1 matching line in 1 file, more not shown"},
 		{"grep", `{"pattern":"x"}`, "no matches found", false, "no matches"},
 		{"grep", `{"pattern":"x"}`, "[searched for \"x\" in . (no path given)]\nno matches found", false, "no matches"},
+		{"grep", `{"pattern":"x"}`, "no matches found\n[2 file(s) over 10MB not searched]", false, "no matches"},
+		{"grep", `{"pattern":"x"}`, "a.go\nb.go\n[1 file(s) over 10MB not searched]", false, "2 files"},
+		{"grep", `{"pattern":"x","output_mode":"count"}`, "a.go:3\n[stopped after 1 files; there are more matches: narrow the pattern, path or glob, or raise head_limit]\n[1 file(s) over 10MB not searched]", false, "3 matches in 1 file, more not shown"},
 		{"grep", `{"pattern":"x"}`, "[searched for \"x\" in . (no path given)]\na.go\nb.go", false, "2 files"},
 		{"fetch_url", `{}`, strings.Repeat("x", 2047) + "\ny", false, "2 KB, 2 lines"},
 		{"fetch_url", `{}`, "[redirected to https://example.com/new]\n\nmoved", false, "46 B, 3 lines, redirected to example.com"},
@@ -65,21 +68,21 @@ func TestSummarizeToolResult(t *testing.T) {
 // line, web_search's results under it, and an error in full.
 func TestQuietToolResultIsOneLine(t *testing.T) {
 	out := captureOutput(t, func() {
-		printQuietToolResult("grep", `{"pattern":"TODO","glob":"*.go"}`, "a.go\nb.go\n", false, 12*time.Millisecond)
+		printQuietToolResult("grep", `{"pattern":"TODO","glob":"*.go"}`, "a.go\nb.go\n", false, false, 12*time.Millisecond)
 	})
 	if want := "\ngrep: TODO (glob: *.go) · 2 files · 12ms\n"; out != want {
 		t.Errorf("grep: got %q, want %q", out, want)
 	}
 
 	out = captureOutput(t, func() {
-		printQuietToolResult("web_search", `{"query":"go"}`, "Search results for \"go\" from Bing (today is 2026-10-23):\n\n1. [Go\x1b]52;c;eA==\x07 docs](https://go.dev/doc/)", false, time.Second)
+		printQuietToolResult("web_search", `{"query":"go"}`, "Search results for \"go\" from Bing (today is 2026-10-23):\n\n1. [Go\x1b]52;c;eA==\x07 docs](https://go.dev/doc/)", false, false, time.Second)
 	})
 	if want := "\nweb_search: go · 1 result from Bing · 1.0s\n  │ Go docs · go.dev\n"; out != want {
 		t.Errorf("web_search: got %q, want %q", out, want)
 	}
 
 	out = captureOutput(t, func() {
-		printQuietToolResult("read_file", `{"path":"gone.go"}`, "error: open gone.go: no such file or directory", false, 0)
+		printQuietToolResult("read_file", `{"path":"gone.go"}`, "error: open gone.go: no such file or directory", true, false, 0)
 	})
 	if out != "\nread_file: gone.go\n" { // the error itself goes to stderr, as for every tool
 		t.Errorf("error: got %q", out)
@@ -121,20 +124,20 @@ func TestCommandOutputShowsItsTail(t *testing.T) {
 	}
 	output := strings.Join(append(lines, "[Exit code 2]"), "\n")
 
-	out := captureOutput(t, func() { printExpandedToolResult("run_command", output, time.Second) })
+	out := captureOutput(t, func() { printExpandedToolResult("run_command", output, false, time.Second) })
 	if !strings.Contains(out, "  │ … 3 lines hidden\n  │ line 4\n") || !strings.Contains(out, "  │ line 12\n  │ [Exit code 2]\n") || strings.Contains(out, "line 3\n") {
 		t.Errorf("got %q", out)
 	}
 
 	theme.SetAccessibility(true)
 	defer theme.SetAccessibility(false)
-	out = captureOutput(t, func() { printExpandedToolResult("run_command", output, time.Second) })
+	out = captureOutput(t, func() { printExpandedToolResult("run_command", output, false, time.Second) })
 	if !strings.Contains(out, "[RESULT run_command]\n  ... 3 lines hidden\n  line 4\n") || strings.Contains(out, "line 3\n") {
 		t.Errorf("accessible: got %q", out)
 	}
 
 	short := "ok\n[Exit code 1]"
-	if out := captureOutput(t, func() { printExpandedToolResult("run_command", short) }); strings.Contains(out, "hidden") || !strings.Contains(out, "ok") {
+	if out := captureOutput(t, func() { printExpandedToolResult("run_command", short, false) }); strings.Contains(out, "hidden") || !strings.Contains(out, "ok") {
 		t.Errorf("short output: got %q", out)
 	}
 }
@@ -178,8 +181,15 @@ func TestReplacedResultsAreNotSummarized(t *testing.T) {
 	if _, _, ok := removeLargestStepResult(conv); !ok {
 		t.Fatal("the result was not removed")
 	}
-	for _, note := range []string{session.CancelledToolResult, conv.Messages[1].Content} {
-		out := captureOutput(t, func() { printQuietToolResult("read_file", tc.Function.Arguments, note, false, 0) })
+	picture := &session.Conversation{Messages: []chat.Message{
+		{Role: "assistant", ToolCalls: []chat.ToolCall{tc}},
+		{Role: "tool", ToolCallID: "c1", Content: "shot.png: PNG image", Images: []chat.Image{{Width: 1000, Height: 1000}}},
+	}}
+	if _, _, ok := removeLargestStepResult(picture); !ok {
+		t.Fatal("the picture was not removed")
+	}
+	for _, note := range []string{session.CancelledToolResult, conv.Messages[1].Content, picture.Messages[1].Content} {
+		out := captureOutput(t, func() { printQuietToolResult("read_file", tc.Function.Arguments, note, false, false, 0) })
 		if want := "\nread_file: big.log · " + note + "\n"; out != want {
 			t.Errorf("got %q, want %q", out, want)
 		}

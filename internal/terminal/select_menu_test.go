@@ -412,6 +412,38 @@ func TestSelectMenuRename(t *testing.T) {
 	})
 }
 
+// TestSelectMenuFiltersByCharactersOutsideASCII checks that the filter takes a character of
+// several bytes as one, that Backspace removes it whole, and that a byte which does not start
+// a character is dropped without losing the key after it.
+func TestSelectMenuFiltersByCharactersOutsideASCII(t *testing.T) {
+	items := []SelectItem{{ID: "1", Text: "café notes"}, {ID: "2", Text: "नमस्ते"}, {ID: "3", Text: "plain"}}
+	env := newMenuEnv(t)
+	m := newTestMenu(env, items, 0, nil)
+
+	env.feed("\xa9") // the second byte of "é"
+	m.handleKey(0xc3)
+	if m.query != "é" || len(m.filtered) != 1 || m.filtered[0].ID != "1" {
+		t.Errorf("after é: query %q, filtered %v; want the café item", m.query, m.filtered)
+	}
+	m.handleKey(0x7f)
+	if m.query != "" || len(m.filtered) != 3 {
+		t.Errorf("after Backspace: query %q, %d items; want the whole character gone", m.query, len(m.filtered))
+	}
+	env.feed("\xa4\xa8") // the rest of "न"
+	m.handleKey(0xe0)
+	if m.query != "न" || len(m.filtered) != 1 || m.filtered[0].ID != "2" {
+		t.Errorf("after न: query %q, filtered %v; want the Hindi item", m.query, m.filtered)
+	}
+	m.handleKey(0x15) // Ctrl+U clears the query
+
+	// A Latin-1 "é" is one byte that starts no character. Enter follows it.
+	env.feed("\r")
+	item, confirmed, done := m.handleKey(0xe9)
+	if !done || !confirmed || item.ID != "1" || m.query != "" {
+		t.Errorf("stray byte then Enter: item %v, confirmed %v, done %v, query %q; want the first item chosen", item, confirmed, done, m.query)
+	}
+}
+
 func TestSelectMenuDelete(t *testing.T) {
 	newItems := func() []SelectItem {
 		return []SelectItem{{ID: "a", Text: "one"}, {ID: "b", Text: "two"}, {ID: "c", Text: "three"}}
@@ -517,7 +549,8 @@ func TestSelectMenuRenderRows(t *testing.T) {
 	m := newTestMenu(env, items, 0, nil)
 	m.render(true)
 	lines := strings.Split(env.output(), "\n")
-	// title, search, 7 item rows, footer, then the trailing empty split element
+	// The lines are the title, the search line, 7 item rows and the footer, and the split
+	// leaves an empty element after them.
 	if len(lines) != selectMenuLines+1 {
 		t.Fatalf("rendered %d lines, want %d: %q", len(lines)-1, selectMenuLines, lines)
 	}

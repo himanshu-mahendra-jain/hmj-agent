@@ -2,33 +2,36 @@ package session
 
 import (
 	"fmt"
-	"hmj-agent/v2/internal/logging"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"hmj-agent/v2/internal/logging"
 )
 
-// A scratch directory holds one conversation's temporary files: logs, saved command output,
-// copies of files and throwaway scripts, which would otherwise go to /tmp under names that
-// other sessions reuse, or into the project. Tests lower these limits.
+// A scratch directory contains one conversation's temporary files: logs, saved command output,
+// copies of files and throwaway scripts, which would otherwise go to /tmp under names that other
+// sessions reuse, or into the project. Tests lower these limits.
 var (
 	// scratchMaxIdle is how long a scratch directory is kept after its last change.
 	scratchMaxIdle = 7 * 24 * time.Hour
-	// orphanScratchMaxIdle is how long the directory of a conversation without a conversation
-	// file is kept: another hmj may be creating the conversation.
+	// orphanScratchMaxIdle is how long the directory of a deleted conversation is kept: another
+	// hmj may be creating a conversation, whose file is not there yet.
 	orphanScratchMaxIdle = time.Hour
 )
 
 // ScratchPrompt is the system prompt's paragraph naming the conversation's scratch directory.
 func ScratchPrompt(dir string) string {
-	return fmt.Sprintf("\n\nYour scratch directory for this conversation is %s (also $HMJ_SCRATCH in run_command). "+
+	// A path with bytes that are not UTF-8 would keep the conversation from being sent and saved.
+	return strings.ToValidUTF8(fmt.Sprintf("\n\nYour scratch directory for this conversation is %s (also $HMJ_SCRATCH in run_command). "+
 		"Put temporary files there, such as logs, saved command output, copies of files and throwaway scripts, "+
 		"not in /tmp or the project. It is kept while the conversation exists, until 7 days after its last change. "+
-		"When you tell the user about a file there, give its full path: $HMJ_SCRATCH is not set in the user's shell.", dir)
+		"When you tell the user about a file there, give its full path: $HMJ_SCRATCH is not set in the user's shell.", dir), "\uFFFD")
 }
 
-// scratchRoot returns the directory that holds the conversations' scratch directories, next to
+// scratchRoot returns the directory that contains the conversations' scratch directories, next to
 // the conversation files, or "" when the conversations are not saved.
 func (sm *SessionManager) scratchRoot() string {
 	if sm.dir == "" {
@@ -46,10 +49,37 @@ func (sm *SessionManager) attachFiles(conv *Conversation) {
 	conv.HistoryPath = sm.historyPath(conv.ID)
 }
 
+// orphans returns a function that reports whether conversation id was deleted, so that what is
+// left of it can be removed. A conversation that could not be loaded was not: it still has its
+// file, or a damaged copy that was set aside for recovery. One that another hmj has locked is
+// being created. When the conversations cannot be listed, nothing counts as deleted.
+func (sm *SessionManager) orphans() func(id string) bool {
+	entries, err := os.ReadDir(sm.conversationsDir())
+	if err != nil {
+		logging.L().Warn("conversations not listed; files of deleted ones kept", "error", err.Error())
+		return func(string) bool { return false }
+	}
+	present := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if id, _, damaged := strings.Cut(e.Name(), ".json.corrupt."); damaged {
+			present[id] = true
+		} else if id, ok := strings.CutSuffix(e.Name(), ".json"); ok {
+			present[id] = true
+		}
+	}
+	return func(id string) bool {
+		if present[id] || sm.Conversations[id] != nil {
+			return false
+		}
+		_, locked := lockedElsewhere(sm.lockPath(id))
+		return !locked
+	}
+}
+
 // pruneScratch removes the scratch directories not changed for scratchMaxIdle, unless another hmj
-// has the conversation open, and those of conversations without a conversation file once
-// orphanScratchMaxIdle has passed.
-func (sm *SessionManager) pruneScratch() {
+// has the conversation open, and those of deleted conversations (orphan reports which those are)
+// once orphanScratchMaxIdle has passed.
+func (sm *SessionManager) pruneScratch(orphan func(id string) bool) {
 	root := sm.scratchRoot()
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -67,11 +97,10 @@ func (sm *SessionManager) pruneScratch() {
 			continue
 		}
 		idle := now.Sub(changed)
-		_, exists := sm.Conversations[e.Name()]
-		if exists && idle > scratchMaxIdle && sm.openElsewhereLocked(e.Name()) {
+		if idle > scratchMaxIdle && sm.openElsewhereLocked(e.Name()) {
 			continue
 		}
-		if idle > scratchMaxIdle || !exists && idle > orphanScratchMaxIdle {
+		if idle > scratchMaxIdle || idle > orphanScratchMaxIdle && orphan(e.Name()) {
 			if err := os.RemoveAll(dir); err != nil {
 				logging.L().Warn("idle scratch directory not removed", "dir", dir, "error", err.Error())
 			}

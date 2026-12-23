@@ -22,13 +22,14 @@ var quietTools = map[string]bool{"read_file": true, "list_files": true, "grep": 
 const commandTailLines = 10
 
 // printQuietToolResult prints a quiet tool's call with a summary of its output and the time it
-// took, and for web_search a line per result. An error is shown in full under the call.
-func printQuietToolResult(name, argsJSON, output string, hasImages bool, duration time.Duration) {
+// took, and for web_search a line per result. The error of a call that failed is shown in full
+// under the call.
+func printQuietToolResult(name, argsJSON, output string, failed, hasImages bool, duration time.Duration) {
 	line := toolCallLine(name, argsJSON)
 	output = strings.TrimRight(output, "\r\n")
-	if strings.HasPrefix(output, "error:") {
+	if failed {
 		fmt.Printf("\n%s\n", line)
-		printExpandedToolResult(name, output, duration)
+		printExpandedToolResult(name, output, true, duration)
 		return
 	}
 	summary, details := summarizeToolResult(name, argsJSON, output, hasImages)
@@ -48,7 +49,7 @@ func printQuietToolResult(name, argsJSON, output string, hasImages bool, duratio
 
 // removedResultNote matches the note that replaces a result removed for being over the model's
 // context limit (see removeLargestStepResult).
-var removedResultNote = regexp.MustCompile(`^\[the \S+ result \(\d+ KB\) was removed: `)
+var removedResultNote = regexp.MustCompile(`^\[the \S+ result \(\d+ (?:KB|pictures?)\) was removed: `)
 
 // replacedResult reports whether output is not the tool's but hmj's note in its place: the call
 // was cancelled before it ran, or its result was removed.
@@ -128,10 +129,17 @@ func summarizeList(output string) string {
 // use dashes.
 var grepMatchLine = regexp.MustCompile(`^(.+?):(\d+):`)
 
+// grepSkippedNote matches grep's note on the files over its size limit.
+var grepSkippedNote = regexp.MustCompile(`^\[\d+ file\(s\) over \d+MB not searched\]$`)
+
 func summarizeGrep(argsJSON, output string) string {
 	// The first line restates the search, which the call line already shows.
 	if strings.HasPrefix(output, "[searched for ") {
 		_, output, _ = strings.Cut(output, "\n")
+	}
+	// The last line may count the files too large to search, which is not a result.
+	if i := strings.LastIndexByte(output, '\n'); i >= 0 && grepSkippedNote.MatchString(output[i+1:]) {
+		output = output[:i]
 	}
 	if output == "no matches found" {
 		return "no matches"
@@ -150,8 +158,8 @@ func summarizeGrep(argsJSON, output string) string {
 	case "count":
 		total := 0
 		for _, l := range lines {
-			if i := strings.LastIndexByte(l, ':'); i >= 0 {
-				if n, err := strconv.Atoi(l[i+1:]); err == nil {
+			if _, count, ok := strings.CutLast(l, ":"); ok {
+				if n, err := strconv.Atoi(count); err == nil {
 					total += n
 				}
 			}

@@ -11,13 +11,13 @@ import (
 )
 
 // TestScratchDirsFollowTheirConversations checks that each saved conversation's scratch directory
-// sits next to the session file under its ID, that deleting a conversation deletes it, and that an
+// is next to the session file under its ID, that deleting a conversation deletes it, and that an
 // unsaved conversation has none.
 func TestScratchDirsFollowTheirConversations(t *testing.T) {
 	dir := t.TempDir()
 	sm := LoadSessionManager(dir, config.ModelRef{Provider: "p", Model: "m"})
 	first := sm.Active()
-	second := sm.New("")
+	second := newConversation(t, sm, "")
 	if want := filepath.Join(dir, "scratch", first.ID); first.ScratchDir != want {
 		t.Errorf("first: %q, want %q", first.ScratchDir, want)
 	}
@@ -54,7 +54,7 @@ func TestPruneScratchOnLoad(t *testing.T) {
 	sm := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"})
 	fresh := sm.Active()
 	say(fresh, "hi") // used, so leaving it keeps it
-	stale := sm.New("")
+	stale := newConversation(t, sm, "")
 	if err := sm.Save(); err != nil {
 		t.Fatal(err)
 	}

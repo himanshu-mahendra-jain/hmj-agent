@@ -234,7 +234,7 @@ func TestSpinnerStopActiveSpinnerFromForeignGoroutine(t *testing.T) {
 		t.Errorf("expected erase + cursor restore, got %q", out)
 	}
 
-	// Registry must now be empty: a follow-up stop is a no-op.
+	// No spinner is registered after the stop, so a second stop does nothing.
 	StopActiveSpinner()
 }
 

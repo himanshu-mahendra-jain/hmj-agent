@@ -110,7 +110,7 @@ func TestInteractiveSelectNonTerminalAndEmpty(t *testing.T) {
 	}
 }
 
-func readSeamless(reader *bufio.Reader) <-chan struct {
+func startPromptInput(reader *bufio.Reader) <-chan struct {
 	text   string
 	action ShortcutAction
 	err    error
@@ -121,7 +121,7 @@ func readSeamless(reader *bufio.Reader) <-chan struct {
 		err    error
 	}, 1)
 	go func() {
-		text, action, err := ReadSeamlessInput(reader, nil)
+		text, action, err := ReadPromptInput(reader, nil)
 		ch <- struct {
 			text   string
 			action ShortcutAction
@@ -134,7 +134,7 @@ func readSeamless(reader *bufio.Reader) <-chan struct {
 func TestSlashMenuInPrompt(t *testing.T) {
 	t.Run("confirmed command ends the input", func(t *testing.T) {
 		screen := newPTYScreen(t)
-		ch := readSeamless(bufio.NewReader(strings.NewReader("")))
+		ch := startPromptInput(bufio.NewReader(strings.NewReader("")))
 		screen.Type(t, "/")
 		screen.waitFor(t, "commands (type to filter")
 		screen.Type(t, "res\r")
@@ -148,7 +148,7 @@ func TestSlashMenuInPrompt(t *testing.T) {
 		// A paste, fast typing or SSH batching delivers the keys after "/" before the
 		// menu has drawn; they must reach the menu rather than be flushed.
 		screen := newPTYScreen(t)
-		ch := readSeamless(bufio.NewReader(strings.NewReader("")))
+		ch := startPromptInput(bufio.NewReader(strings.NewReader("")))
 		screen.Type(t, "/health\r")
 		select {
 		case r := <-ch:
@@ -166,7 +166,7 @@ func TestSlashMenuInPrompt(t *testing.T) {
 	})
 	t.Run("cancel clears the prompt and keeps reading", func(t *testing.T) {
 		screen := newPTYScreen(t)
-		ch := readSeamless(bufio.NewReader(strings.NewReader("")))
+		ch := startPromptInput(bufio.NewReader(strings.NewReader("")))
 		screen.Type(t, "/")
 		screen.waitFor(t, "commands (type to filter")
 		mark := screen.Len()
@@ -180,7 +180,7 @@ func TestSlashMenuInPrompt(t *testing.T) {
 	})
 	t.Run("slash after text is a literal character", func(t *testing.T) {
 		screen := newPTYScreen(t)
-		ch := readSeamless(bufio.NewReader(strings.NewReader("")))
+		ch := startPromptInput(bufio.NewReader(strings.NewReader("")))
 		screen.Type(t, "a/b\r")
 		if r := <-ch; r.text != "a/b" {
 			t.Fatalf("got %q, want a/b", r.text)
@@ -191,9 +191,9 @@ func TestSlashMenuInPrompt(t *testing.T) {
 	})
 }
 
-func TestReadSeamlessInputEditingKeys(t *testing.T) {
+func TestReadPromptInputEditingKeys(t *testing.T) {
 	screen := newPTYScreen(t)
-	ch := readSeamless(bufio.NewReader(strings.NewReader("")))
+	ch := startPromptInput(bufio.NewReader(strings.NewReader("")))
 	// abc, Left, X -> abXc; Delete removes c; Home Y; End Z; Right is a no-op at the end;
 	// the UTF-8 characters é and 日 arrive as multi-byte sequences.
 	screen.Type(t, "abc\x1b[DX\x1b[3~\x1b[HY\x1b[F\x1b[4~Zé日\r")
@@ -203,13 +203,13 @@ func TestReadSeamlessInputEditingKeys(t *testing.T) {
 	}
 }
 
-func TestReadSeamlessInputStartsWithBufferedText(t *testing.T) {
+func TestReadPromptInputStartsWithBufferedText(t *testing.T) {
 	screen := newPTYScreen(t)
 	reader := bufio.NewReader(strings.NewReader("draft"))
 	if _, err := reader.Peek(1); err != nil {
 		t.Fatal(err)
 	}
-	ch := readSeamless(reader)
+	ch := startPromptInput(reader)
 	screen.waitFor(t, "> draft")
 	screen.Type(t, "!\r")
 	if r := <-ch; r.text != "draft!" {
@@ -234,7 +234,7 @@ func TestDrainBuffered(t *testing.T) {
 	}
 }
 
-func TestSeamlessDecodeRune(t *testing.T) {
+func TestPromptInputDecodeRune(t *testing.T) {
 	tests := []struct {
 		name  string
 		first byte
@@ -253,7 +253,7 @@ func TestSeamlessDecodeRune(t *testing.T) {
 			env := newMenuEnv(t)
 			env.feed(tc.rest)
 			env.closeInput()
-			s := &seamlessInput{}
+			s := &promptInput{fd: int(os.Stdin.Fd())}
 			if got := s.decodeRune(tc.first); got != tc.want {
 				t.Errorf("decodeRune = %q, want %q", got, tc.want)
 			}
@@ -263,7 +263,7 @@ func TestSeamlessDecodeRune(t *testing.T) {
 		env := newMenuEnv(t)
 		env.feed("\xa9Z")
 		env.closeInput()
-		(&seamlessInput{}).decodeRune(0xc3)
+		(&promptInput{fd: int(os.Stdin.Fd())}).decodeRune(0xc3)
 		b := make([]byte, 1)
 		if _, err := os.Stdin.Read(b); err != nil || b[0] != 'Z' {
 			t.Errorf("next byte = %q (%v), want Z", b, err)
@@ -271,12 +271,12 @@ func TestSeamlessDecodeRune(t *testing.T) {
 	})
 }
 
-func TestSeamlessHandleEscapeSequences(t *testing.T) {
-	newInput := func(text string, cursor int) (*seamlessInput, *menuEnv) {
+func TestPromptInputHandleEscapeSequences(t *testing.T) {
+	newInput := func(text string, cursor int) (*promptInput, *menuEnv) {
 		env := newMenuEnv(t)
 		ed := NewPromptEditor(text)
 		ed.cursor = cursor
-		return &seamlessInput{fd: env.fdIn(), ed: ed}, env
+		return &promptInput{fd: env.fdIn(), ed: ed}, env
 	}
 	tests := []struct {
 		name       string
@@ -314,7 +314,7 @@ func TestSeamlessHandleEscapeSequences(t *testing.T) {
 
 // Terminals in application-cursor mode send arrows and Home/End as SS3
 // sequences (ESC O <final>) instead of CSI (ESC [ <final>).
-func TestSeamlessSS3Sequences(t *testing.T) {
+func TestPromptInputSS3Sequences(t *testing.T) {
 	tests := []struct {
 		name       string
 		seq        string
@@ -334,7 +334,7 @@ func TestSeamlessSS3Sequences(t *testing.T) {
 			env := newMenuEnv(t)
 			ed := NewPromptEditor(tc.text)
 			ed.cursor = tc.cursor
-			s := &seamlessInput{fd: env.fdIn(), ed: ed}
+			s := &promptInput{fd: env.fdIn(), ed: ed}
 			env.feed(tc.seq)
 			env.closeInput()
 			s.handleEscape()
@@ -345,9 +345,9 @@ func TestSeamlessSS3Sequences(t *testing.T) {
 	}
 }
 
-func TestSeamlessBracketedPaste(t *testing.T) {
+func TestPromptInputBracketedPaste(t *testing.T) {
 	env := newMenuEnv(t)
-	s := &seamlessInput{fd: env.fdIn(), ed: NewPromptEditor("")}
+	s := &promptInput{fd: env.fdIn(), ed: NewPromptEditor("")}
 	env.feed("[200~")
 	s.handleEscape()
 	if !s.inPaste {
@@ -485,8 +485,8 @@ func TestStartHaltListener(t *testing.T) {
 		}
 	})
 	t.Run("a key typed after stop is left for the next reader", func(t *testing.T) {
-		// The listener polls stdin; once stop returns it must not read again, or it
-		// swallows the first key meant for the prompt or menu after the turn.
+		// The listener polls stdin. Once stop returns it must not read again, or it takes
+		// the first key meant for the prompt or menu after the turn.
 		screen, _, stop := start(t)
 		time.Sleep(20 * time.Millisecond) // let it settle into polling, as during a turn
 		stop()
@@ -523,9 +523,9 @@ func TestStartHaltListener(t *testing.T) {
 	})
 }
 
-// Ctrl+C on a real terminal must reach the menu and prompt as a key. With the
-// tty's interrupt character left enabled the line discipline swallows it (and
-// raises SIGINT, quitting the agent), so these would time out.
+// Ctrl+C on a real terminal must reach the menu and prompt as a key. With the tty's
+// interrupt character left enabled the line discipline consumes it (and raises SIGINT,
+// quitting the agent), so these would time out.
 func TestCtrlCIsAKeyOnTerminal(t *testing.T) {
 	await := func(t *testing.T, ch <-chan [3]any) [3]any {
 		t.Helper()
@@ -560,7 +560,7 @@ func TestCtrlCIsAKeyOnTerminal(t *testing.T) {
 		screen := newPTYScreen(t)
 		ch := make(chan [3]any, 1)
 		go func() {
-			in, action, err := ReadSeamlessInput(bufio.NewReader(os.Stdin), nil)
+			in, action, err := ReadPromptInput(bufio.NewReader(os.Stdin), nil)
 			ch <- [3]any{in, action, err}
 		}()
 		// Keys typed before raw mode is on would be handled by the line discipline:
@@ -589,7 +589,7 @@ func TestQueuedInputIsRenderedOnce(t *testing.T) {
 	screen := newPTYScreen(t)
 	ch := make(chan string, 1)
 	go func() {
-		in, _, _ := ReadSeamlessInput(bufio.NewReader(os.Stdin), nil)
+		in, _, _ := ReadPromptInput(bufio.NewReader(os.Stdin), nil)
 		ch <- in
 	}()
 	screen.waitFor(t, "\x1b[?2004h") // raw mode is on

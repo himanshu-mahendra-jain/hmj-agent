@@ -26,9 +26,10 @@ const (
 	StatusTimeout     HealthStatus = "TIMEOUT"
 )
 
-// Read budgets for health probe responses.
+// These are the read budgets for health probe responses.
 const (
-	// maxHealthSuccessBodyBytes is how much of a successful probe response is read before it is closed.
+	// maxHealthSuccessBodyBytes is how much of a successful probe response is read before it is
+	// closed.
 	maxHealthSuccessBodyBytes = 512
 	// maxHealthErrorBodyBytes is how much of a failed probe response is read for its error message.
 	maxHealthErrorBodyBytes = 1024
@@ -37,7 +38,10 @@ const (
 // probeBudget bounds the health request to one model, once its protocol is known.
 const probeBudget = 8 * time.Second
 
-// ModelHealthResult captures the result of a single token-frugal health probe.
+// minResponsesOutputTokens is the smallest max_output_tokens the OpenAI Responses API takes.
+const minResponsesOutputTokens = 16
+
+// ModelHealthResult is the result of a single token-frugal health probe.
 type ModelHealthResult struct {
 	Ref        config.ModelRef
 	ModelName  string
@@ -49,12 +53,13 @@ type ModelHealthResult struct {
 	Error      error
 }
 
-// ProbeModel executes a fast, token-frugal health check against a single model.
-// It bypasses workspace guidelines, README/AGENTS.md injection, tool definitions,
-// and chat history, sending a minimal 1-token prompt with max_tokens: 1.
+// ProbeModel runs a fast, token-frugal health check against a single model. It sends no
+// workspace guidelines, README or AGENTS.md text, tool definitions or chat history, only a
+// minimal prompt with the output capped at the least the protocol takes: 16 tokens for OpenAI
+// Responses and one for the others.
 //
 // Protocol detection runs first, outside the 8-second request budget, because probing an
-// endpoint of unknown protocol can take up to three 5-second attempts.
+// endpoint of unknown protocol can take up to four 5-second attempts.
 func (c *Client) ProbeModel(ctx context.Context, ref config.ModelRef) (result ModelHealthResult) {
 	provider, modelCfg, err := c.Config.ResolveModel(ref)
 	if err != nil {
@@ -73,8 +78,8 @@ func (c *Client) ProbeModel(ctx context.Context, ref config.ModelRef) (result Mo
 		WireAPI:   wireAPI,
 	}
 	defer func() {
-		// An auth failure during detection means the protocol is unknown; say so next to the
-		// request's own error. A cancelled detection is not a finding.
+		// An auth failure during detection means the protocol is unknown, and the result says
+		// so next to the request's own error. A cancelled detection is not a finding.
 		if detectErr != nil && !errors.Is(detectErr, context.Canceled) && !errors.Is(detectErr, context.DeadlineExceeded) && result.Status != StatusHealthy {
 			result.Details = "protocol unknown: " + result.Details
 		}
@@ -136,8 +141,8 @@ func (c *Client) ProbeModel(ctx context.Context, ref config.ModelRef) (result Mo
 	return result
 }
 
-// probeRequest builds the minimal one-token request for wireAPI. baseURL must already have
-// its trailing slashes trimmed. It returns the endpoint URL and the JSON body.
+// probeRequest builds the smallest request wireAPI takes. baseURL must already have its trailing
+// slashes trimmed. It returns the endpoint URL and the JSON body.
 func probeRequest(wireAPI, baseURL string, modelCfg config.Model) (url string, body []byte, err error) {
 	switch wireAPI {
 	case config.APICompletions:
@@ -146,13 +151,20 @@ func probeRequest(wireAPI, baseURL string, modelCfg config.Model) (url string, b
 		} else {
 			url = baseURL + "/chat/completions"
 		}
+		// The token cap goes in the field a turn sends to this host (completionsRequest):
+		// OpenAI's reasoning models refuse max_tokens, which would report a working model
+		// as failed.
+		limit := "max_tokens"
+		if isOpenAIHost(baseURL) {
+			limit = "max_completion_tokens"
+		}
 		body, err = json.Marshal(map[string]any{
 			"model": modelCfg.ID,
 			"messages": []map[string]any{
 				{"role": "user", "content": "1"},
 			},
-			"stream":     true,
-			"max_tokens": 1,
+			"stream": true,
+			limit:    1,
 		})
 
 	case config.APIAnthropic:
@@ -176,19 +188,21 @@ func probeRequest(wireAPI, baseURL string, modelCfg config.Model) (url string, b
 		})
 
 	case config.APIGemini:
-		// A non-streaming interaction with store false, so the probe is not kept by Google. The
-		// low thinking level keeps the one-token answer from waiting on a default-depth think.
+		// A non-streaming interaction with store false, so the probe is not kept by Google.
 		url = geminiInteractionsURL(baseURL)
+		generation := map[string]any{"max_output_tokens": 1}
+		if modelCfg.ThinkingEnabled() {
+			// The low level keeps the one-token answer from waiting on a default-depth think. It is
+			// left out where a turn leaves it out, since a model that cannot think refuses it.
+			generation["thinking_level"] = "low"
+		}
 		body, err = json.Marshal(map[string]any{
 			"model": geminiModelName(modelCfg.ID),
 			"input": []map[string]any{
 				{"type": "user_input", "content": []map[string]any{{"type": "text", "text": "1"}}},
 			},
-			"store": false,
-			"generation_config": map[string]any{
-				"max_output_tokens": 1,
-				"thinking_level":    "low",
-			},
+			"store":             false,
+			"generation_config": generation,
 		})
 
 	default: // APIResponses
@@ -203,7 +217,7 @@ func probeRequest(wireAPI, baseURL string, modelCfg config.Model) (url string, b
 				{"type": "message", "role": "user", "content": "1"},
 			},
 			"stream":            true,
-			"max_output_tokens": 1,
+			"max_output_tokens": minResponsesOutputTokens,
 		})
 	}
 	return url, body, err

@@ -14,6 +14,7 @@ func FuzzHTMLToText(f *testing.F) {
 	f.Add("<a href=\"http://x\">link</a> <a href=\"javascript:void(0)\">bad</a>")
 	f.Add("<a href=\"data:text/plain,hi\">d</a><a href=\"VBSCRIPT:x\">v</a>")
 	f.Add("<pre><code>a < b && c > d</code></pre>")
+	f.Add("<a href=x><pre>  a\n\n\n    b<a href=y>c</pre>d</a><pre>e")
 	f.Add("<ul><li>one<li>two</ul><hr><br>")
 	f.Add("&lt;script&gt; &amp; &#x41; &#0; &unknown;")
 	f.Add("<!-- comment --><svg><path d=\"M0 0\"/></svg>after")
@@ -25,16 +26,20 @@ func FuzzHTMLToText(f *testing.F) {
 		if strings.Contains(in, secret) {
 			return
 		}
-		out := htmlToText("<script>" + secret + "</script>" + in)
+		out := htmlToText("<script>"+secret+"</script>"+in, nil)
 		if strings.Contains(out, secret) {
 			t.Fatalf("script content leaked into output %q for input %q", out, in)
 		}
-		out = htmlToText(in)
+		out = htmlToText(in, nil)
 		if len(out) > 2*len(in)+16 {
 			t.Fatalf("output grew beyond 2x the input: %d > %d (in=%q out=%q)", len(out), len(in), in, out)
 		}
 		if strings.TrimSpace(out) != out {
 			t.Fatalf("output not trimmed: %q", out)
+		}
+		// The text of a <pre> is code and keeps its blank lines and indentation.
+		if strings.Contains(strings.ToLower(in), "<pre") {
+			return
 		}
 		if strings.Contains(out, "\n\n\n") {
 			t.Fatalf("output has more than one blank line in a row: %q", out)
@@ -48,8 +53,8 @@ func FuzzHTMLToText(f *testing.F) {
 }
 
 // FuzzFindTrimmedLineMatches checks the match list is ordered, non-overlapping and inside
-// the content, that each match really equals the searched lines modulo whitespace, and that
-// a block cut out of the content is always found.
+// the content, that each match equals the searched lines modulo whitespace, and that a
+// block cut out of the content is always found.
 func FuzzFindTrimmedLineMatches(f *testing.F) {
 	f.Add("a\nb\nc\n", "b", uint8(1), uint8(1))
 	f.Add("  x\n\ty  \nz\n  x\n\ty  \n", "x\ny", uint8(0), uint8(2))

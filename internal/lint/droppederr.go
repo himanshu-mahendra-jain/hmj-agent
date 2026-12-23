@@ -1,4 +1,4 @@
-// Package lint holds hmj's own static checks, built on the standard library alone.
+// Package lint contains hmj's own static checks, which use the standard library alone.
 package lint
 
 import (

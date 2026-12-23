@@ -24,7 +24,7 @@ func TestFetchClientCheckRedirect(t *testing.T) {
 		t.Fatal("expected fetchClient with CheckRedirect configured")
 	}
 
-	// Non-HTTP scheme blocked
+	// A redirect to a scheme other than HTTP is refused.
 	badReq, err := http.NewRequest("GET", "ftp://example.com/file", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestFetchClientCheckRedirect(t *testing.T) {
 		t.Fatal("expected error on redirect to ftp scheme")
 	}
 
-	// Redirect limit reached
+	// A redirect past the limit is refused.
 	httpReq, err := http.NewRequest("GET", "https://example.com/next", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestFetchClientCheckRedirect(t *testing.T) {
 		t.Fatalf("expected redirect limit error, got: %v", err)
 	}
 
-	// Normal redirect allowed
+	// An ordinary redirect is allowed.
 	via2 := make([]*http.Request, 2)
 	if err := client.CheckRedirect(httpReq, via2); err != nil {
 		t.Fatalf("unexpected error on valid redirect: %v", err)

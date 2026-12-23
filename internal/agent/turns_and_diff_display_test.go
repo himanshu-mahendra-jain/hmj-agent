@@ -13,13 +13,14 @@ import (
 )
 
 func TestExtractTurns(t *testing.T) {
-	// 1. Empty conversation
+	// An empty conversation has no turns.
 	conv := &session.Conversation{ID: "c1", Messages: nil}
 	if turns := turnsOf(conv.Messages); len(turns) != 0 {
 		t.Fatalf("expected 0 turns, got %d", len(turns))
 	}
 
-	// 2. Conversation with multiple turns and multi-part assistant responses
+	// This conversation has several turns, one of them with an answer in
+	// several parts.
 	conv.Messages = []chat.Message{
 		{Role: "user", Content: "Hello"},
 		{Role: "assistant", Content: "Hi there!"},
@@ -34,17 +35,14 @@ func TestExtractTurns(t *testing.T) {
 		t.Fatalf("expected 3 turns, got %d", len(turns))
 	}
 
-	// Turn 1
 	if turns[0].Index != 1 || turns[0].Prompt != "Hello" || turns[0].Response != "Hi there!" {
 		t.Errorf("turn 0 mismatch: %+v", turns[0])
 	}
 
-	// Turn 2
 	if turns[1].Index != 2 || turns[1].Prompt != "What is 2+2?" || turns[1].Response != "2+2 is 4.\n\nNeed anything else?" {
 		t.Errorf("turn 1 mismatch: %+v", turns[1])
 	}
 
-	// Turn 3
 	if turns[2].Index != 3 || turns[2].Prompt != "Single prompt without reply yet" || turns[2].Response != "" {
 		t.Errorf("turn 2 mismatch: %+v", turns[2])
 	}
@@ -121,22 +119,24 @@ func TestDiffPrintDiffInline(t *testing.T) {
 		printEditFileDiff(vPath, "const Version = \"v0.1.0\"", "const Version = \"v1\"")
 	})
 
-	// 1. Must NOT contain phantom spaces: "  v0.1.0  "
+	// The output must have no padding spaces around a changed token, as in "
+	// v0.1.0 ".
 	if strings.Contains(out, "\"  v0.1.0  \"") || strings.Contains(out, "\" v0.1.0 \"") {
 		t.Fatalf("found extra padding spaces in output:\n%s", out)
 	}
 
-	// 2. Must contain the version strings
+	// It must have both version strings.
 	if !strings.Contains(out, "v0.1.0") || !strings.Contains(out, "v1") {
 		t.Fatalf("missing version strings in output:\n%s", out)
 	}
 
-	// 3. Must contain reverse-video marks for inline token highlighting
+	// It must mark the changed tokens in reverse video.
 	if !strings.Contains(out, "\x1b[7m") {
 		t.Fatalf("missing reverse-video mark for inline token diff:\n%s", out)
 	}
 
-	// 4. Must contain row background colors (dark red bg for removed line, dark charcoal for added line)
+	// It must have the row backgrounds: dark red for the removed line and dark
+	// charcoal for the added one.
 	if !strings.Contains(out, "48;5;52") {
 		t.Fatalf("missing dark red background for removed line:\n%s", out)
 	}
@@ -144,7 +144,8 @@ func TestDiffPrintDiffInline(t *testing.T) {
 		t.Fatalf("missing dark charcoal background for added line:\n%s", out)
 	}
 
-	// 5. Test disabled mode has proper - and + glyphs and preserves indentation
+	// With colour off, the diff must have its - and + glyphs and keep the
+	// indentation.
 	theme.SetEnabled(false)
 	indentedPath := filepath.Join(tmpDir, "indented.go")
 	if err := os.WriteFile(indentedPath, []byte("\t\tx := 1\n"), 0644); err != nil {

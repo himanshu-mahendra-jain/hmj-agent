@@ -69,9 +69,9 @@ func TestGitIgnoreMatcher_Unit(t *testing.T) {
 
 func TestGitIgnoreMatcher_SubdirectoryScoping(t *testing.T) {
 	matcher := newGitIgnoreMatcher()
-	// Root ignores *.txt except notes.txt
+	// The root ignores *.txt except notes.txt.
 	matcher.addRules("", "*.txt\n!notes.txt")
-	// Subdirectory sub1 overrides notes.txt
+	// The subdirectory sub1 ignores notes.txt again and keeps sub1_custom.txt.
 	matcher.addRules("sub1", "notes.txt\n!sub1_custom.txt")
 
 	if !matcher.Match("file.txt", false) {
@@ -143,7 +143,7 @@ func TestListFilesTool_NoExclusionsExceptGit(t *testing.T) {
 		t.Errorf(".git must be excluded, got:\n%s", res)
 	}
 
-	// Verify all other folders and files are NOT excluded
+	// Every other folder and file must be listed.
 	expectedPresent := []string{
 		"node_modules/",
 		"node_modules/pkg/index.js",
@@ -165,7 +165,7 @@ func TestListFilesTool_NoExclusionsExceptGit(t *testing.T) {
 		}
 	}
 
-	// Now add .gitignore ignoring node_modules, dist, and .DS_Store
+	// A .gitignore is added that ignores node_modules, dist and .DS_Store.
 	gitignoreContent := "node_modules/\ndist/\n.DS_Store\n"
 	if err := os.WriteFile(".gitignore", []byte(gitignoreContent), 0644); err != nil {
 		t.Fatal(err)

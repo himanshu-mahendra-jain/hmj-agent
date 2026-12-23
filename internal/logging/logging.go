@@ -1,5 +1,5 @@
-// Package logging owns the optional diagnostic log. Nothing is written unless
-// Init is called with a path; the agent wires that to the HMJ_LOG variable.
+// Package logging writes the optional diagnostic log. Nothing is written unless
+// Init is called with a path, which the agent takes from the HMJ_LOG variable.
 package logging
 
 import (
@@ -14,7 +14,7 @@ import (
 var (
 	discard = slog.New(slog.DiscardHandler)
 
-	// logger holds the current logger; it is nil until the first Init call.
+	// logger is the current logger. It is nil until the first Init call.
 	logger atomic.Pointer[slog.Logger]
 
 	// mu serialises Init and the close functions, which swap logger and file together.
@@ -80,7 +80,7 @@ func closeFile(f *os.File) error {
 
 // Truncate shortens s to at most maxBytes bytes, ending with "..." when it cuts.
 // The cut falls on a rune boundary, so the result is always valid UTF-8. A budget
-// too small to hold the ellipsis yields the empty string.
+// smaller than the ellipsis yields the empty string.
 func Truncate(s string, maxBytes int) string {
 	const ellipsis = "..."
 	if len(s) <= maxBytes {

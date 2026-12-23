@@ -148,7 +148,8 @@ type session struct {
 	exitCode int
 }
 
-// Start runs hmj with args in an e.Rows x e.Cols terminal (40x120 by default). The process is killed when the test ends.
+// Start runs hmj with args in an e.Rows x e.Cols terminal (40x120 by default). The process
+// is killed when the test ends.
 func (e *env) Start(args ...string) *session {
 	return e.StartWithEnv(nil, args...)
 }
@@ -183,7 +184,7 @@ func (e *env) StartWithEnv(extra []string, args ...string) *session {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	slave.Close() // the child holds its own copy; reads on master end when it exits
+	slave.Close() // the child has its own copy; reads on master end when it exits
 
 	s := &session{t: t, cmd: cmd, master: master, timeout: expectTimeout, rows: e.Rows, cols: e.Cols, readDone: make(chan struct{}), exited: make(chan struct{}),
 		accessible: slices.Contains(args, "--accessible") || slices.Contains(args, "-a")}
@@ -241,7 +242,7 @@ func cleanEnv() []string {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
-		case strings.HasPrefix(k, "HMJ_"), k == "ACCESSIBILITY", k == "HIGH_CONTRAST":
+		case strings.HasPrefix(k, "HMJ_"), k == "ACCESSIBILITY", k == "HIGH_CONTRAST", k == "LIGHT_BACKGROUND":
 		case k == "NO_COLOR", k == "FORCE_COLOR", k == "CLICOLOR", k == "CLICOLOR_FORCE":
 		case k == "DISPLAY", k == "WAYLAND_DISPLAY":
 		case strings.HasSuffix(k, "_API_KEY"), strings.HasSuffix(k, "_TOKEN"):
@@ -417,7 +418,7 @@ func (s *session) Resize(rows, cols int) {
 }
 
 // ScreenState renders everything hmj has written so far on an emulated terminal of the
-// session's size: what the user sees right now.
+// session's size: what the user sees at that moment.
 func (s *session) ScreenState() *vtScreen {
 	s.mu.Lock()
 	raw, resizes := string(s.raw), slices.Clone(s.resizes)
@@ -488,7 +489,7 @@ func openPTY() (master, slave *os.File, err error) {
 	return master, slave, nil
 }
 
-// waitUntil polls cond until it holds or the timeout passes.
+// waitUntil polls cond until it is true or the timeout passes.
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(expectTimeout)

@@ -14,8 +14,8 @@ import (
 	"hmj-agent/v2/internal/config"
 )
 
-// OpenAI Chat Completions wire types, for the many OpenAI-compatible servers (Ollama,
-// llama.cpp, vLLM, Gemini's /openai path) that speak only this protocol.
+// These are the OpenAI Chat Completions wire types, for the many OpenAI-compatible servers
+// (Ollama, llama.cpp, vLLM, Gemini's /openai path) that speak only this protocol.
 
 type completionsRequest struct {
 	Model         string                   `json:"model"`
@@ -104,6 +104,11 @@ func convertMessagesToCompletions(messages []Message) []completionsMessage {
 		case "assistant":
 			m := completionsMessage{Role: "assistant", Content: msg.Content}
 			m.ToolCalls = append(m.ToolCalls, msg.ToolCalls...)
+			// Gemini's signature is no part of this protocol, and some servers refuse a request
+			// with a field they do not know. The conversation keeps it for a return to Gemini.
+			for i := range m.ToolCalls {
+				m.ToolCalls[i].ThoughtSignature = ""
+			}
 			msgs = append(msgs, m)
 		default:
 			msgs = append(msgs, completionsMessage{Role: msg.Role, Content: msg.Content})
@@ -145,8 +150,8 @@ func (a *completionsAccumulator) handle(data string, onReasoning, onDelta func(s
 
 	var chunk completionsChunk
 	if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
-		// Non-empty stream data that is not JSON is a protocol violation, not
-		// an ignorable event; surface it like the responses handler does.
+		// Stream data that is neither empty nor JSON breaks the protocol, so it is reported as
+		// an error, as the Responses handler does.
 		snippet := trimmed
 		count := 0
 		for i := range snippet {

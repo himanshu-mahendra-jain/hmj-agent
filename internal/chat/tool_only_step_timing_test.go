@@ -31,6 +31,42 @@ func TestToolOnlyStepIsTimed(t *testing.T) {
 		assertTimed(t, usage)
 	})
 
+	t.Run("responses", func(t *testing.T) {
+		acc := newResponsesAccumulator(start)
+		for _, ev := range []string{
+			`{"type":"response.output_item.added","item":{"id":"i1","type":"function_call","call_id":"c1","name":"list_files"}}`,
+			`{"type":"response.function_call_arguments.delta","item_id":"i1","delta":"{}"}`,
+			`{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":20}}}`,
+		} {
+			if err := acc.handle("", ev, nil, nil); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+		}
+		if !acc.firstToken.IsZero() {
+			t.Error("a tool call counted as shown output, so a failure could no longer be retried")
+		}
+		_, usage := acc.result()
+		assertTimed(t, usage)
+	})
+
+	t.Run("gemini", func(t *testing.T) {
+		acc := newGeminiAccumulator(start)
+		for _, ev := range []string{
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c1","name":"list_files"}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{}"}}`,
+			`{"event_type":"interaction.completed","interaction":{"status":"requires_action","usage":{"total_input_tokens":10,"total_output_tokens":20}}}`,
+		} {
+			if err := acc.handle("", ev, nil, nil); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+		}
+		if !acc.firstToken.IsZero() {
+			t.Error("a tool call counted as shown output, so a failure could no longer be retried")
+		}
+		_, usage := acc.result()
+		assertTimed(t, usage)
+	})
+
 	t.Run("chat completions", func(t *testing.T) {
 		acc := newCompletionsAccumulator(start)
 		for _, chunk := range []string{

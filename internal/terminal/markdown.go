@@ -32,8 +32,8 @@ var (
 	fenceLine    = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 )
 
-// markdownBlock is what carries over from one line of Markdown to the next: the code fence the
-// text is in.
+// markdownBlock is the state kept from one line of Markdown to the next: the code fence the text
+// is in.
 type markdownBlock struct {
 	fence string // the fence that opened the current code block, such as "```", or ""
 	pad   bool   // whether lines are shown with markdownPad before them
@@ -327,7 +327,9 @@ type styledRune struct {
 // parseStyled splits s into its visible runes, each with the SGR sequences set before it since
 // the last reset and the URL of the OSC 8 link it is in.
 func parseStyled(s string) []styledRune {
-	out := make([]styledRune, 0, utf8.RuneCountInString(s)) // the escapes count too, but rarely
+	// The count includes the runes of escape sequences, so the capacity is a little larger than
+	// needed.
+	out := make([]styledRune, 0, utf8.RuneCountInString(s))
 	style, link := "", ""
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == ']' {
@@ -414,10 +416,11 @@ func inLinkedWord(rs []styledRune, i int) bool {
 	return false
 }
 
-// wrapStyled breaks styled text into lines of at most first columns, then rest, at spaces; a word
-// longer than a line is cut, unless it is in a link, which the terminal could no longer open
-// whole: that word is left on a line of its own, wider than the rest. The spaces at a break are dropped, and each line carries the styles
-// in effect, so bold that is broken across lines stays bold on both.
+// wrapStyled breaks styled text at spaces into lines of at most first columns, then rest. A word
+// longer than a line is cut, unless it is in a link, which the terminal could not open once it is
+// cut: that word is left on a line of its own, wider than the rest. The spaces at a break are
+// dropped, and each line sets the styles in effect, so bold that is broken across lines stays bold
+// on both.
 func wrapStyled(s string, first, rest int) []string {
 	rs := parseStyled(s)
 	var lines []string

@@ -29,6 +29,9 @@ const (
 	// grepBinarySniffBytes is how much of a file's start is checked for a NUL byte, which
 	// marks it as binary and skips it.
 	grepBinarySniffBytes = 8 * 1024
+	// maxGlobAlternatives caps the patterns the braces of one glob stand for. Each group
+	// multiplies them, so a short pattern with many groups would take all memory.
+	maxGlobAlternatives = 1000
 )
 
 // errGrepLimit stops the walk once the output is full.
@@ -102,10 +105,13 @@ type grepInput struct {
 	HeadLimit       int    `json:"head_limit"`
 }
 
-// grepSearch holds one grep call's settings and the output collected so far.
+// grepSearch is one grep call's settings and the output collected so far.
 type grepSearch struct {
-	ctx     context.Context
-	re      *regexp.Regexp
+	ctx context.Context
+	re  *regexp.Regexp
+	// prefix is the text every match of re begins with, or empty. A file without it is passed
+	// over before it is split into lines.
+	prefix  []byte
 	mode    string
 	context int
 	limit   int
@@ -145,9 +151,11 @@ func (t *GrepTool) Execute(ctx context.Context, argsJSON string) (string, error)
 			return "", err
 		}
 	}
+	prefix, _ := re.LiteralPrefix()
 	s := &grepSearch{
 		ctx:     ctx,
 		re:      re,
+		prefix:  []byte(prefix),
 		mode:    mode,
 		context: min(max(in.Context, 0), grepMaxContext),
 		limit:   min(cmp.Or(max(in.HeadLimit, 0), grepDefaultLimit), grepMaxLimit),
@@ -161,10 +169,14 @@ func (t *GrepTool) Execute(ctx context.Context, argsJSON string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("path not found: %s: %w", cmp.Or(in.Path, "."), err)
 	}
-	if !info.IsDir() {
-		err = s.searchFile(absRoot, cmp.Or(in.Path, absRoot))
-	} else {
+	switch {
+	case info.IsDir():
 		err = s.walk(absRoot, glob)
+	case !info.Mode().IsRegular():
+		// Reading a named pipe or a device can wait forever or never end.
+		return "", fmt.Errorf("%s is not a regular file", in.Path)
+	default:
+		err = s.searchFile(absRoot, cmp.Or(in.Path, absRoot))
 	}
 	if err != nil && !errors.Is(err, errGrepLimit) {
 		return "", err
@@ -173,8 +185,8 @@ func (t *GrepTool) Execute(ctx context.Context, argsJSON string) (string, error)
 }
 
 // grepHeader states the search as the call's arguments asked for it. A model sometimes sends
-// other arguments than it meant (a session sent pattern "x" with no path four times), and,
-// seeing only the results, blames something else.
+// other arguments than it meant (pattern "x" with no path, for one), and, seeing only the
+// results, blames something else.
 func grepHeader(in grepInput) string {
 	where := in.Path
 	if where == "" {
@@ -231,6 +243,7 @@ func (s *grepSearch) walk(absRoot string, glob func(string) bool) error {
 		if p == normRoot {
 			return nil
 		}
+		matcher.leaveDirs(p)
 		if d.IsDir() {
 			if d.Name() == ".git" || matcher.Match(p, true) {
 				return filepath.SkipDir
@@ -276,56 +289,73 @@ func (s *grepSearch) searchFile(absPath, shown string) error {
 	if err != nil || bytes.IndexByte(data[:min(len(data), grepBinarySniffBytes)], 0) >= 0 {
 		return nil
 	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	var matches []int
-	for i, l := range lines {
-		if s.re.MatchString(strings.TrimSuffix(l, "\r")) {
-			matches = append(matches, i)
-			if s.mode == "files_with_matches" {
-				break
-			}
-		}
-	}
-	if len(matches) == 0 {
+	// An empty file has no lines. Splitting it would give one, which patterns such as ^$ match.
+	if len(data) == 0 || !bytes.Contains(data, s.prefix) {
 		return nil
 	}
-	switch s.mode {
-	case "files_with_matches":
-		return s.add(shown)
-	case "count":
-		return s.add(fmt.Sprintf("%s:%d", shown, len(matches)))
-	}
-	return s.addContent(shown, lines, matches)
+	return s.searchLines(shown, bytes.TrimSuffix(data, []byte("\n")))
 }
 
-// addContent writes a file's matching lines as path:line:text and, when context is asked for,
-// its context lines as path-line-text, with "--" between groups that do not touch.
-func (s *grepSearch) addContent(shown string, lines []string, matches []int) error {
-	isMatch := make(map[int]bool, len(matches))
-	for _, m := range matches {
-		isMatch[m] = true
-	}
-	next := 0 // the first line not yet written
-	for _, m := range matches {
-		from, to := max(m-s.context, next), min(m+s.context, len(lines)-1)
-		if from > to {
-			continue
+// searchLines searches the lines of data, the content of the file shown as shown. In content mode
+// it writes the matching lines as path:line:text and, when context is asked for, the lines around
+// them as path-line-text, with "--" between groups that do not touch. It writes as it goes and
+// keeps no list of lines, so a large file costs little more than its content, and a full output
+// ends the search.
+func (s *grepSearch) searchLines(shown string, data []byte) error {
+	matches := 0
+	next := 0        // the first line not yet written
+	contextEnd := -1 // the last line of the context after the latest match
+	for i, start := 0, 0; start <= len(data); i++ {
+		if i%4096 == 0 && s.ctx.Err() != nil {
+			return s.ctx.Err()
 		}
-		if s.context > 0 && s.entries > 0 && (next == 0 || from > next) {
-			s.out.WriteString("--\n") // separates groups, not entries
+		end := len(data)
+		if n := bytes.IndexByte(data[start:], '\n'); n >= 0 {
+			end = start + n
 		}
-		for i := from; i <= to; i++ {
-			sep := "-"
-			if isMatch[i] {
-				sep = ":"
+		line := data[start:end]
+		switch matched := s.re.Match(bytes.TrimSuffix(line, []byte("\r"))); {
+		case matched && s.mode == "files_with_matches":
+			return s.add(shown)
+		case matched && s.mode == "count":
+			matches++
+		case matched:
+			from := max(i-s.context, next)
+			if s.context > 0 && s.entries > 0 && (next == 0 || from > next) {
+				s.out.WriteString("--\n") // separates groups, not entries
 			}
-			if err := s.add(fmt.Sprintf("%s%s%d%s%s", shown, sep, i+1, sep, clipGrepLine(strings.TrimSuffix(lines[i], "\r")))); err != nil {
+			at := start // where the first line to write starts
+			for range i - from {
+				at = bytes.LastIndexByte(data[:at-1], '\n') + 1
+			}
+			for l, before := range bytes.Split(data[at:end], []byte("\n")) {
+				if err := s.addLine(shown, from+l, before, from+l == i); err != nil {
+					return err
+				}
+			}
+			next, contextEnd = i+1, i+s.context
+		case i <= contextEnd:
+			if err := s.addLine(shown, i, line, false); err != nil {
 				return err
 			}
+			next = i + 1
 		}
-		next = to + 1
+		start = end + 1
+	}
+	if matches > 0 {
+		return s.add(fmt.Sprintf("%s:%d", shown, matches))
 	}
 	return nil
+}
+
+// addLine writes line, the one with the 0-based number n of the file shown as shown, as a
+// matching line or as context.
+func (s *grepSearch) addLine(shown string, n int, line []byte, matched bool) error {
+	sep := "-"
+	if matched {
+		sep = ":"
+	}
+	return s.add(fmt.Sprintf("%s%s%d%s%s", shown, sep, n+1, sep, clipGrepLine(string(bytes.TrimSuffix(line, []byte("\r"))))))
 }
 
 // add writes one entry, or returns errGrepLimit when the output is full.
@@ -370,8 +400,12 @@ func clipGrepLine(l string) string {
 // where `**` stands for any number of directories (`src/**/*Test.kt`). Braces give
 // alternatives (`*.{ts,tsx}`).
 func compilePathGlob(pattern string) (func(string) bool, error) {
+	alternatives, ok := expandBraces(pattern)
+	if !ok {
+		return nil, fmt.Errorf("invalid glob %q: its braces give more than %d patterns", pattern, maxGlobAlternatives)
+	}
 	var tests []func(string) bool
-	for _, p := range expandBraces(pattern) {
+	for _, p := range alternatives {
 		segs := splitGitIgnoreSegments(strings.TrimPrefix(p, "./"))
 		if len(segs) == 0 {
 			return nil, fmt.Errorf("invalid glob %q", pattern)
@@ -403,20 +437,24 @@ func compilePathGlob(pattern string) (func(string) bool, error) {
 	}, nil
 }
 
-// expandBraces turns `a{b,c}d` into `abd` and `acd`, recursively, for every brace group.
-func expandBraces(p string) []string {
+// expandBraces turns `a{b,c}d` into `abd` and `acd`, recursively, for every brace group. It stops
+// and returns false once there are more than maxGlobAlternatives.
+func expandBraces(p string) ([]string, bool) {
 	open := strings.IndexByte(p, '{')
 	if open < 0 {
-		return []string{p}
+		return []string{p}, true
 	}
 	end := strings.IndexByte(p[open:], '}')
 	if end < 0 {
-		return []string{p}
+		return []string{p}, true
 	}
 	end += open
 	var out []string
 	for alt := range strings.SplitSeq(p[open+1:end], ",") {
-		out = append(out, expandBraces(p[:open]+alt+p[end+1:])...)
+		more, ok := expandBraces(p[:open] + alt + p[end+1:])
+		if out = append(out, more...); !ok || len(out) > maxGlobAlternatives {
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }

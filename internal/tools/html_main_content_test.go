@@ -48,7 +48,7 @@ func TestHTMLToTextKeepsTheMainContent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := htmlToText(tc.in); got != tc.want {
+			if got := htmlToText(tc.in, nil); got != tc.want {
 				t.Errorf("htmlToText(%q)\n got %q\nwant %q", tc.in, got, tc.want)
 			}
 		})

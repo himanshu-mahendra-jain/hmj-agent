@@ -39,7 +39,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	run := func(accessible bool) string {
 		theme.SetAccessibility(accessible)
 		t.Cleanup(func() { theme.SetAccessibility(false) })
-		runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+		runner := NewRunnerWithTools(chat.NewClient(cfg), nil)
 		conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 		return captureOutput(t, func() {
 			if err := runner.Run(context.Background(), conv, "question"); err != nil {
@@ -93,6 +93,17 @@ func TestThoughtLineShowsTheLatestSentence(t *testing.T) {
 	}
 }
 
+// TestThoughtLineShowsTheLatestTitle checks that each of Claude's thinking titles, which end in a
+// newline, takes the place of the one before it.
+func TestThoughtLineShowsTheLatestTitle(t *testing.T) {
+	tl := &thoughtLine{start: time.Now()}
+	for _, title := range []string{"Reading the retry code.", "Outlining the bulk copy and change capture step."} {
+		if got := tl.add(title + "\n"); got != title {
+			t.Errorf("status line shows %q, want %q", got, title)
+		}
+	}
+}
+
 // TestThoughtDurationCountsFromTheRequest checks that reasoning is timed from the request, since
 // a provider may send its summary of the reasoning all at once when the reasoning is done.
 func TestThoughtDurationCountsFromTheRequest(t *testing.T) {
@@ -115,7 +126,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	runner := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 	out := captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "question"); err != nil {
@@ -148,7 +159,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	runner := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 	out := captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "question"); err != nil {

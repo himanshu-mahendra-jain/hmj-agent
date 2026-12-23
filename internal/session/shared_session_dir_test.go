@@ -18,7 +18,7 @@ func say(conv *Conversation, text string) {
 	conv.Messages = append(conv.Messages, chat.Message{Role: "user", Content: text})
 }
 
-// saved returns the user messages of conversation id as its file holds them.
+// saved returns the user messages of conversation id as they are in its file.
 func saved(t *testing.T, dir, id string) []string {
 	t.Helper()
 	sm := &SessionManager{dir: dir, Conversations: map[string]*Conversation{}, stamps: map[string]fileStamp{}}
@@ -71,9 +71,9 @@ func TestNewConversationsGetDistinctIDs(t *testing.T) {
 		if i%2 == 1 {
 			sm = b
 		}
-		// A conversation left unused is removed, so each gets a prompt first
+		// A conversation left unused is removed, so each gets a prompt first.
 		say(sm.Active(), "hi")
-		ids = append(ids, sm.New("").ID)
+		ids = append(ids, newConversation(t, sm, "").ID)
 	}
 	slices.Sort(ids)
 	if len(slices.Compact(slices.Clone(ids))) != len(ids) {
@@ -83,6 +83,51 @@ func TestNewConversationsGetDistinctIDs(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "conversations", id+".json")); err != nil {
 			t.Errorf("conversation %s has no file: %v", id, err)
 		}
+	}
+}
+
+// TestConversationBeingCreatedIsNotSetAside checks that the empty file of a conversation
+// another hmj is creating, and has locked, is left alone and not listed, and that an empty
+// file nobody has locked is set aside as damaged.
+func TestConversationBeingCreatedIsNotSetAside(t *testing.T) {
+	dir := t.TempDir()
+	sm := LoadSessionManager(dir, testModel)
+	path := filepath.Join(dir, "conversations", "41.json")
+	lock, err := lockConversation(sm.lockPath("41"), "41")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listed := func() bool {
+		return slices.ContainsFunc(sm.List(), func(c *Conversation) bool { return c.ID == "41" })
+	}
+	asides := func() []string {
+		found, _ := filepath.Glob(path + ".corrupt.*")
+		return found
+	}
+	if _, err := os.Stat(path); listed() || err != nil || len(asides()) != 0 {
+		t.Errorf("a conversation being created: listed %v, file %v, set aside %v; want it unlisted and untouched", listed(), err, asides())
+	}
+
+	// Its creator finishes the file, and the conversation appears.
+	if err := os.WriteFile(path, []byte(`{"id":"41","name":"made elsewhere","model":{"provider":"p","model":"m"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !listed() || len(asides()) != 0 {
+		t.Errorf("the finished conversation: listed %v, set aside %v; want it listed", listed(), asides())
+	}
+
+	// An empty file that no hmj has locked is damage.
+	if err := lock.release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if listed() || len(asides()) != 1 {
+		t.Errorf("an empty file nobody holds: listed %v, set aside %v; want it set aside", listed(), asides())
 	}
 }
 
@@ -111,7 +156,7 @@ func TestConversationOpenElsewhereIsRefused(t *testing.T) {
 	}
 
 	say(a.Active(), "last word")
-	a.New("") // a leaves the conversation, saving it
+	newConversation(t, a, "") // a leaves the conversation, saving it
 	conv, err := b.Resume(held)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +183,7 @@ func TestListFollowsAnotherManager(t *testing.T) {
 		return out
 	}
 
-	extra := b.New("extra")
+	extra := newConversation(t, b, "extra")
 	if got := names(); !slices.Contains(got, "extra") {
 		t.Errorf("a lists %v, want b's new conversation", got)
 	}
@@ -166,15 +211,15 @@ func TestRenameWritesAConversationNotOpen(t *testing.T) {
 	a := LoadSessionManager(dir, testModel)
 	first := a.ActiveID
 	say(a.Active(), "kept")
-	a.New("")
+	newConversation(t, a, "")
 	b := LoadSessionManager(dir, testModel) // opens first, which a left
-	b.New("")                               // and leaves it, keeping its copy
+	newConversation(t, b, "")               // and leaves it, keeping its copy
 
 	if _, err := a.Resume(first); err != nil {
 		t.Fatal(err)
 	}
 	say(a.Active(), "later")
-	a.New("") // saves first with both turns and leaves it
+	newConversation(t, a, "") // saves first with both turns and leaves it
 
 	if err := b.Rename(first, "named"); err != nil {
 		t.Fatal(err)
@@ -212,15 +257,15 @@ func TestDeletedIDsAreNotReused(t *testing.T) {
 	dir := t.TempDir()
 	sm := LoadSessionManager(dir, testModel) // 1
 	say(sm.Active(), "hi")
-	say(sm.New(""), "hi") // 2; used, so leaving them keeps them
-	third := sm.New("")
+	say(newConversation(t, sm, ""), "hi") // 2; used, so leaving them keeps them
+	third := newConversation(t, sm, "")
 	if err := sm.Delete(third.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := sm.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if id := sm.New("").ID; id != "4" {
+	if id := newConversation(t, sm, "").ID; id != "4" {
 		t.Errorf("new conversation after deleting 3 got ID %s, want 4", id)
 	}
 	if err := sm.Delete("4"); err != nil {
@@ -230,7 +275,7 @@ func TestDeletedIDsAreNotReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeManager(t, sm)
-	if id := LoadSessionManager(dir, testModel).New("").ID; id != "5" {
+	if id := newConversation(t, LoadSessionManager(dir, testModel), "").ID; id != "5" {
 		t.Errorf("new conversation after a restart got ID %s, want 5", id)
 	}
 }
@@ -289,7 +334,7 @@ func TestUnusedConversationIsRemovedWhenLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	renamed := sm.New("").ID
+	renamed := newConversation(t, sm, "").ID
 	if exists(unused) || sm.Conversations[unused] != nil || renamed == unused {
 		t.Errorf("unused conversation %s was kept, or its ID given out again (%s)", unused, renamed)
 	}
@@ -299,12 +344,12 @@ func TestUnusedConversationIsRemovedWhenLeft(t *testing.T) {
 	if err := sm.Rename(renamed, "plans"); err != nil {
 		t.Fatal(err)
 	}
-	used := sm.New("").ID
+	used := newConversation(t, sm, "").ID
 	say(sm.Active(), "hi")
 	if _, err := sm.Resume(renamed); err != nil {
 		t.Fatal(err)
 	}
-	last := sm.New("").ID
+	last := newConversation(t, sm, "").ID
 	for _, id := range []string{renamed, used} {
 		if !exists(id) {
 			t.Errorf("conversation %s was removed", id)

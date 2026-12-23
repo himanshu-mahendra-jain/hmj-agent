@@ -63,8 +63,8 @@ func TestRenderMarkdownKeepsWhatIsNotMarkup(t *testing.T) {
 	}
 }
 
-// TestRenderMarkdownRendersRowsThatAreNotATable checks that lines held as a possible table but
-// not parsed as one are rendered like any other line.
+// TestRenderMarkdownRendersRowsThatAreNotATable checks that lines buffered as a possible table
+// but not parsed as one are rendered like any other line.
 func TestRenderMarkdownRendersRowsThatAreNotATable(t *testing.T) {
 	useMarkdownTheme(t, false)
 	got := RenderMarkdown("|x| and **b**|\nnext")
@@ -97,7 +97,7 @@ func TestRenderMarkdownLeavesCodeFencesAlone(t *testing.T) {
 }
 
 // TestRenderMarkdownWithoutColorIsRaw checks that with colour off the text is shown exactly as
-// written, so its markers still carry the emphasis.
+// written, so its markers still show the emphasis.
 func TestRenderMarkdownWithoutColorIsRaw(t *testing.T) {
 	useMarkdownTheme(t, false)
 	theme.SetEnabled(false)

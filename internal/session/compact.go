@@ -19,8 +19,8 @@ const CompactAtTokens = 400_000
 // summary.
 const ContinueAfterCompaction = "[The conversation was compacted while you were working on this request. Continue the work from your summary above.]"
 
-// ErrCompactionOutdated is returned by ApplyCompaction when the conversation no longer starts
-// with the messages the compaction was made from.
+// ErrCompactionOutdated is returned by ApplyCompaction when the conversation does not start with
+// the messages the compaction was made from, because it changed while the compaction ran.
 var ErrCompactionOutdated = errors.New("the conversation changed while it was being compacted")
 
 // EstimateTokens approximates the size of the conversation in tokens. When the provider has
@@ -93,6 +93,10 @@ func (c *Conversation) historyStart() int {
 // archived first for /history. It returns ErrCompactionOutdated, and changes nothing, when the
 // conversation has fewer messages than that. When archiving fails the compaction is applied all
 // the same, and the error returned wraps ErrHistoryNotSaved.
+//
+// The conversation's tool definitions and DropInvalidThinking are cleared too: no earlier reasoning
+// is left, so the next request can send the tools this version of hmj has, and nothing has to be
+// left out.
 func (c *Conversation) ApplyCompaction(compacted chat.Message, upTo int) error {
 	start := c.historyStart()
 	if upTo < start || upTo > len(c.Messages) {
@@ -100,6 +104,8 @@ func (c *Conversation) ApplyCompaction(compacted chat.Message, upTo int) error {
 	}
 	archiveErr := c.archive(c.Messages[start:upTo])
 	c.Messages = slices.Concat(c.Messages[:start], []chat.Message{compacted}, c.Messages[upTo:])
+	c.Tools = nil
+	c.DropInvalidThinking = false
 	c.resetTokenMark()
 	c.UpdatedAt = time.Now()
 	if archiveErr != nil {

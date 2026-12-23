@@ -10,11 +10,11 @@ import (
 )
 
 // vtScreen is a small VT100/xterm emulator for tests. It applies what hmj writes to a grid of
-// cells, so a test can check what a user would actually see: which text is on which row after
-// redraws and erases, where the cursor is, and whether the screen or scrollback was cleared.
-// It covers the sequences hmj writes: cursor movement (CUU/CUD/CUF/CUB/CNL/CPL/CHA/CUP),
-// erase in display and line (ED/EL), SGR (ignored), DECSET 25/2004, save/restore cursor and
-// OSC strings (recorded, not drawn). Other sequences are parsed and ignored.
+// cells, so a test can check what a user would see: which text is on which row after redraws
+// and erases, where the cursor is, and whether the screen or scrollback was cleared. It
+// covers the sequences hmj writes: cursor movement (CUU/CUD/CUF/CUB/CNL/CPL/CHA/CUP), erase
+// in display and line (ED/EL), SGR (ignored), DECSET 25/2004, save/restore cursor and OSC
+// strings (recorded, not drawn). Other sequences are parsed and ignored.
 type vtScreen struct {
 	rows, cols    int
 	grid          [][]rune // 0 is a blank cell; wideTail marks the right half of a wide rune

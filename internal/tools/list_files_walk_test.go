@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 )
 
 // Less common .gitignore syntax: escapes, trailing spaces, empty and repeated
-// segments, a trailing "/**", a bare "**", and lines that hold no pattern at all.
+// segments, a trailing "/**", a bare "**", and lines with no pattern at all.
 func TestGitIgnorePatternEdgeCases(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -133,6 +134,17 @@ func TestListFilesTruncatesAtLimit(t *testing.T) {
 	lines := strings.Split(out, "\n")
 	if len(lines) != listFilesMaxResults+1 || lines[len(lines)-1] != fmt.Sprintf("[truncated at %d entries]", listFilesMaxResults) {
 		t.Errorf("got %d lines ending %q, want %d entries and the truncation note", len(lines), lines[len(lines)-1], listFilesMaxResults)
+	}
+}
+
+// A cancelled listing stops with the context's error.
+func TestListFilesStopsWhenCancelled(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeTree(t, "a/b.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := (&ListFilesTool{}).Execute(ctx, "{}"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
 

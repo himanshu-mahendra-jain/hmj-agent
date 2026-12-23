@@ -8,11 +8,11 @@ import (
 	"hmj-agent/v2/internal/session"
 )
 
-// TestBeginTurnKeepsSystemPromptOfStartedConversation checks that a conversation which already has a
-// user message keeps its system prompt, so the cached prefix stays valid, while a new conversation
-// gets the current one.
+// TestBeginTurnKeepsSystemPromptOfStartedConversation checks that a conversation which already has
+// a user message keeps its system prompt, so the cached prefix stays valid, while a new
+// conversation gets the current one.
 func TestBeginTurnKeepsSystemPromptOfStartedConversation(t *testing.T) {
-	r := NewRunnerWithTools(chat.NewClient(config.Config{}), config.Config{}, nil)
+	r := NewRunnerWithTools(chat.NewClient(config.Config{}), nil)
 
 	started := &session.Conversation{Messages: []chat.Message{
 		{Role: "system", Content: "ORIGINAL"},

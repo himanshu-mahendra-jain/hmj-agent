@@ -15,7 +15,7 @@ import (
 var sgrSeq = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // assertNoInjectedControls fails when out, with the agent's own colour escapes removed,
-// still holds an escape, BEL or carriage return: something model-supplied reached the
+// still has an escape, BEL or carriage return: something model-supplied reached the
 // terminal raw and could move the cursor, rewrite the line or set the clipboard.
 func assertNoInjectedControls(t *testing.T, out string) {
 	t.Helper()
@@ -64,8 +64,8 @@ func TestToolCallArgumentsCannotDriveTheTerminal(t *testing.T) {
 }
 
 // TestEditDiffCannotDriveTheTerminal checks that the diff shown for edit_file, both for a
-// new file and for an edit of an existing one, carries no escape sequences from the old
-// or new text, including in its unchanged context lines and its path.
+// new file and for an edit of an existing one, has no escape sequences from the old or
+// new text, including in its unchanged context lines and its path.
 func TestEditDiffCannotDriveTheTerminal(t *testing.T) {
 	useColours(t)
 	dir := t.TempDir()
@@ -73,7 +73,7 @@ func TestEditDiffCannotDriveTheTerminal(t *testing.T) {
 
 	created := filepath.Join(dir, "new\x1b[2K.txt")
 	out := captureOutput(t, func() {
-		printEditCall(editArgs(t, created, "", "safe line"+osc52+"\nnext\r\n"), created, "", "safe line"+osc52+"\nnext\r\n", nil)
+		printExpandedToolCall("edit_file", editArgs(t, created, "", "safe line"+osc52+"\nnext\r\n"))
 	})
 	if !strings.Contains(out, "safe line") {
 		t.Errorf("new-file diff lacks its text:\n%q", out)
@@ -85,7 +85,7 @@ func TestEditDiffCannotDriveTheTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = captureOutput(t, func() {
-		printEditCall(editArgs(t, existing, "old value", "new"+osc52+" value"), existing, "old value", "new"+osc52+" value", nil)
+		printExpandedToolCall("edit_file", editArgs(t, existing, "old value", "new"+osc52+" value"))
 	})
 	if !strings.Contains(out, "contextone") || !strings.Contains(out, "value") {
 		t.Errorf("edit diff lacks its context or changed text:\n%q", out)

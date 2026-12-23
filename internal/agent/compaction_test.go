@@ -91,6 +91,15 @@ func textReply(text string) http.HandlerFunc {
 	}
 }
 
+// cutOffReply streams text as an answer that ended at the output limit.
+func cutOffReply(text string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", text)
+		fmt.Fprint(w, "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n")
+	}
+}
+
 // toolCallReply answers with one call to the named tool.
 func toolCallReply(name, args string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +109,7 @@ func toolCallReply(name, args string) http.HandlerFunc {
 	}
 }
 
-// compactReply answers a compact request with a window holding one compaction item.
+// compactReply answers a compact request with a window containing one compaction item.
 func compactReply(encrypted string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -150,6 +159,7 @@ func TestCompactionFailureLeavesTheConversation(t *testing.T) {
 		{"summary calls a tool", notFound, toolCallReply("read_file", `{"path":"x"}`), 2, "the model called a tool instead of writing the summary"},
 		{"summary rejected", notFound, statusReply(http.StatusBadRequest, `{"error":{"message":"bad summary request"}}`), 2, "bad summary request"},
 		{"empty summary", notFound, textReply("   "), 2, chat.ErrEmptySummary.Error()},
+		{"summary cut off", notFound, cutOffReply("The goal is to"), 2, "it was cut off at the output limit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,13 +169,17 @@ func TestCompactionFailureLeavesTheConversation(t *testing.T) {
 				p.replies = append(p.replies, tc.summary)
 			}
 			cfg := p.config()
-			r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{&tools.ReadFileTool{}})
+			r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{&tools.ReadFileTool{}})
 			r.Client.RetryConfig = chat.RetryConfig{}
 			conv := largeConversation()
+			conv.Tools = r.ToolDefs
 			before := len(conv.Messages)
 
 			out := captureOutput(t, func() { r.StartCompaction(context.Background(), conv, nil).Finish() })
 
+			if len(conv.Tools) != 1 {
+				t.Errorf("the conversation has %d tool definitions, want the 1 it had", len(conv.Tools))
+			}
 			if !strings.Contains(out, "[could not compact the conversation: ") || !strings.Contains(out, tc.want) {
 				t.Errorf("output does not report the failure %q:\n%s", tc.want, out)
 			}
@@ -185,7 +199,7 @@ func TestCompactionStoppedLeavesTheConversation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := largeConversation()
 	before := len(conv.Messages)
 
@@ -207,7 +221,7 @@ func TestCompactionWarnsWhenHistoryIsNotKept(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := largeConversation()
 	if err := os.WriteFile("file", nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -230,7 +244,7 @@ func TestNoCompactionUnderTheLimit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := largeConversation()
 	for i := range 40 {
 		conv.Messages = append(conv.Messages, chat.Message{Role: "user", Content: fmt.Sprint(i)}, chat.Message{Role: "assistant", Content: "a"})
@@ -253,7 +267,7 @@ func TestHaltedToolRoundOverTheLimitIsCompacted(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{&tools.ReadFileTool{}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{&tools.ReadFileTool{}})
 	conv := largeConversation()
 	conv.Messages = append(conv.Messages,
 		chat.Message{Role: "user", Content: "read it"},
@@ -289,7 +303,7 @@ func TestTooLongTurnIsCompactedUnderTheLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newScriptedProvider(t)
 			cfg := p.config()
-			r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+			r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 			conv := largeConversation()
 			conv.SetPromptTokens(200_000)
 
@@ -301,10 +315,10 @@ func TestTooLongTurnIsCompactedUnderTheLimit(t *testing.T) {
 		})
 	}
 
-	// A conversation holding only a compaction has nothing to compact, even after a refusal.
+	// A conversation with only a compaction has nothing to compact, even after a refusal.
 	p := newScriptedProvider(t)
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel, Messages: []chat.Message{
 		{Role: "system", Content: "system"},
 		{Role: "assistant", Blocks: []chat.Block{{Type: chat.BlockSummary, Text: "summary"}}},

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,8 +112,8 @@ func TestCompactionKeepsReplacedTurnsForHistory(t *testing.T) {
 	}
 }
 
-// TestHistoryIgnoresAWriteTheSessionFileMissed checks that messages written to the history file
-// by a compaction the conversation file never recorded, as when hmj stops before saving, are not shown
+// TestHistoryIgnoresAWriteTheSessionFileMissed checks that messages written to the history file by
+// a compaction the conversation file never recorded, as when hmj stops before saving, are not shown
 // and are overwritten by the next compaction, so no turn appears twice. A history file that lost
 // its end takes the next turns after what is left.
 func TestHistoryIgnoresAWriteTheSessionFileMissed(t *testing.T) {
@@ -148,6 +150,42 @@ func TestHistoryIgnoresAWriteTheSessionFileMissed(t *testing.T) {
 	earlier, err = conv.EarlierMessages()
 	if got := prompts(earlier); err != nil || len(got) != 1 || got[0] != "question 3" {
 		t.Errorf("prompts after the file was emptied = %q (%v), want question 3", got, err)
+	}
+}
+
+// TestHistoryWithADamagedEndKeepsLaterTurns checks that a history file cut short, in a line or
+// just before its line break, costs only the message that was cut: the turns compacted later are
+// still read.
+func TestHistoryWithADamagedEndKeepsLaterTurns(t *testing.T) {
+	for _, tc := range []struct {
+		cut  int64
+		want []string // the contents read back
+		bad  bool
+	}{
+		{1, []string{"question 1", "answer 1", "question 2", "answer 2", "question 3", "answer 3"}, false},
+		{6, []string{"question 1", "question 2", "answer 2", "question 3", "answer 3"}, true},
+	} {
+		_, conv, _ := savedConversation(t)
+		addTurn(conv, 1)
+		compactAll(t, conv, "s1")
+		if err := os.Truncate(conv.HistoryPath, conv.ArchivedBytes-tc.cut); err != nil {
+			t.Fatal(err)
+		}
+		for n := 2; n <= 3; n++ {
+			addTurn(conv, n)
+			compactAll(t, conv, fmt.Sprintf("s%d", n))
+		}
+		earlier, err := conv.EarlierMessages()
+		var got []string
+		for _, m := range earlier {
+			got = append(got, m.Content)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("cut by %d: read %q, want %q", tc.cut, got, tc.want)
+		}
+		if (err != nil) != tc.bad || tc.bad && !strings.Contains(err.Error(), "line 2") {
+			t.Errorf("cut by %d: err = %v, want one for line 2: %v", tc.cut, err, tc.bad)
+		}
 	}
 }
 
@@ -188,9 +226,9 @@ func TestUnsavedConversationKeepsHistoryInMemory(t *testing.T) {
 	}
 }
 
-// TestHistoryFilesFollowTheirConversation checks that deleting a conversation removes its
-// history file, and that loading the session file removes the history file of a conversation it
-// does not hold once it is an hour old, keeping a newer one that another hmj may have just made.
+// TestHistoryFilesFollowTheirConversation checks that deleting a conversation removes its history
+// file, and that loading the session file removes the history file of a conversation it does not
+// list once that file is an hour old, keeping a younger one that another hmj may have just made.
 func TestHistoryFilesFollowTheirConversation(t *testing.T) {
 	sm, conv, path := savedConversation(t)
 	addTurn(conv, 1)
@@ -199,7 +237,7 @@ func TestHistoryFilesFollowTheirConversation(t *testing.T) {
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal(err)
 	}
-	keep := sm.New("other")
+	keep := newConversation(t, sm, "other")
 	if err := sm.Delete(conv.ID); err != nil {
 		t.Fatal(err)
 	}

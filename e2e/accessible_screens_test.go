@@ -23,7 +23,8 @@ func expectAppendOnly(t *testing.T, raw string) {
 
 // TestAccessibleScreensAreAppendOnly walks every interactive screen in accessibility mode:
 // /new and /resume with a delete confirmation, a tool-using turn with its status line, a
-// background job, a compaction, /jobs, /history and its view of a turn, and the job's end. Each is a numbered list or a line prompt; nothing is redrawn.
+// background job, a compaction, /jobs, /history and its view of a turn, and the job's end.
+// Each is a numbered list or a line prompt; nothing is redrawn.
 func TestAccessibleScreensAreAppendOnly(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

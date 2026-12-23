@@ -17,7 +17,7 @@ func TestRunCommandOutcomes(t *testing.T) {
 		args string
 		want string
 	}{
-		{"success without output", `{"command":"true"}`, "[command executed successfully with no output]"},
+		{"success without output", `{"command":"true"}`, "[command succeeded with no output]"},
 		{"exit code alone", `{"command":"echo out; exit 3"}`, "out\n[Exit code 3]"},
 		{"pipeline fails with its first command", `{"command":"false | cat; echo status=$?"}`, "status=1"},
 		{"pipeline reader stopped early", `{"command":"yes | head -1"}`, "y\n[Exit code 141: a command in a pipeline was stopped by SIGPIPE because the next one, such as head, stopped reading; usually not an error]"},
@@ -69,6 +69,42 @@ func TestRunCommandTimeoutSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.tool.timeoutFor(tc.in); got != tc.want {
 				t.Errorf("timeoutFor = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A Python warning gives the line and the error itself, not a traceback, and valid source gets
+// none.
+func TestPythonSyntaxCheckNamesTheError(t *testing.T) {
+	if python3Path() == "" {
+		t.Skip("python3 is not installed")
+	}
+	// A file named ast.py in the working directory must not run in place of Python's module.
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("ast.py", []byte("raise SystemExit(3)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, src, wantPrefix string }{
+		{"error on line 3", "x = 1\n\ndef f(:\n    pass\n", "[syntax warning: a.py:3: "},
+		{"valid with a warning", "import re\nre.compile('\\d')\n", ""},
+		{"declared encoding", "# -*- coding: latin-1 -*-\nname = 'caf\xe9'\n", ""},
+		{"undeclared encoding", "name = 'caf\xe9'\n", "[syntax warning: a.py:"},
+		{"NUL byte", "x = 1\x00\n", "[syntax warning: a.py: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The check gives up after a second, which a loaded machine may need to start Python.
+			var warn string
+			for range 5 {
+				if warn = FastSyntaxCheck(t.Context(), "a.py", []byte(tc.src)); (warn == "") == (tc.wantPrefix == "") {
+					break
+				}
+			}
+			if !strings.HasPrefix(warn, tc.wantPrefix) || tc.wantPrefix == "" && warn != "" {
+				t.Errorf("got %q, want prefix %q", warn, tc.wantPrefix)
+			}
+			if strings.Contains(warn, "Traceback") || strings.Contains(warn, "\n") {
+				t.Errorf("warning has more than the error: %q", warn)
 			}
 		})
 	}
@@ -130,7 +166,7 @@ func TestRunCommandDescriptionNamesANonBashShell(t *testing.T) {
 }
 
 // TestCommandWhoseLeftoverHoldsItsOutputExitedZero checks that a command that exits 0 while a
-// process it left running still holds its output, such as the sleep of a killed sampler
+// process it left running still has its output open, such as the sleep of a killed sampler
 // subshell, is told as exit 0 with the reason, in the foreground and as a background job,
 // rather than as Go's "exec: WaitDelay expired before I/O complete".
 func TestCommandWhoseLeftoverHoldsItsOutputExitedZero(t *testing.T) {

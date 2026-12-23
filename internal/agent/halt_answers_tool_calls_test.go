@@ -67,7 +67,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 	tool := &haltingTool{cancel: cancel}
 
 	cfg := mockAgentConfig(server.URL)
-	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{tool})
+	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{tool})
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 
 	if err := runner.Run(ctx, conv, "hi"); err != nil {

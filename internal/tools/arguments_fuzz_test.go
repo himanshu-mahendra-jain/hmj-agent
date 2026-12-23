@@ -9,7 +9,7 @@ import (
 	"hmj-agent/v2/internal/tools"
 )
 
-// FuzzResolvePath ensures arbitrary paths (including traversal, NUL bytes,
+// FuzzResolvePath checks that arbitrary paths (including traversal, NUL bytes,
 // unicode, "~" forms, and absolute paths) never panic and always resolve to a
 // clean absolute path.
 func FuzzResolvePath(f *testing.F) {
@@ -78,7 +78,7 @@ func FuzzToolArguments(f *testing.F) {
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
 
-		// Execute must never panic, regardless of input corruption
+		// Execute must never panic, whatever the arguments are.
 		_, _ = tool.Execute(ctx, argsJSON)
 	})
 }

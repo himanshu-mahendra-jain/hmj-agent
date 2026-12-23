@@ -58,7 +58,7 @@ func TestRefusalNoticeAfterDeclinedTurn(t *testing.T) {
 			cfg := config.Config{Providers: map[string]config.Provider{
 				"claude": {BaseURL: srv.URL, API: "anthropic", Models: []config.Model{{ID: "m"}}},
 			}}
-			r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+			r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 			conv := &session.Conversation{ID: "1", Model: config.ModelRef{Provider: "claude", Model: "m"}}
 
 			out := captureOutput(t, func() {
@@ -100,7 +100,7 @@ func TestProtocolDetectedNotice(t *testing.T) {
 // protocol-detection notices, which go to stderr, and keeps callbacks the caller set.
 func TestRunnerInstallsClientNotices(t *testing.T) {
 	client := chat.NewClient(config.Config{})
-	NewRunnerWithTools(client, config.Config{}, nil)
+	NewRunnerWithTools(client, nil)
 	if client.OnRetry == nil || client.OnProtocolDetected == nil {
 		t.Fatal("runner did not install the client notices")
 	}
@@ -125,19 +125,19 @@ func TestRunnerInstallsClientNotices(t *testing.T) {
 	called := false
 	own := chat.NewClient(config.Config{})
 	own.OnProtocolDetected = func(string, string, bool) { called = true }
-	NewRunnerWithTools(own, config.Config{}, nil)
+	NewRunnerWithTools(own, nil)
 	own.OnProtocolDetected("p", "responses", false)
 	if !called {
 		t.Error("the runner replaced a protocol callback the caller had set")
 	}
 }
 
-// TestProviderErrorsCannotDriveTheTerminal checks that the notices quoting a provider's error, whose
-// body and headers the server controls, print it without its escape sequences.
+// TestProviderErrorsCannotDriveTheTerminal checks that the notices quoting a provider's error,
+// whose body and headers the server controls, print it without its escape sequences.
 func TestProviderErrorsCannotDriveTheTerminal(t *testing.T) {
 	providerErr := &chat.StatusError{Code: 503, Body: "busy\x1b]52;c;eA==\x07 now\x1b[2J (request_id req\x1b]0;x\x07)"}
 	client := chat.NewClient(config.Config{})
-	NewRunnerWithTools(client, config.Config{}, nil)
+	NewRunnerWithTools(client, nil)
 
 	for name, out := range map[string]string{
 		"retry":      captureStderr(t, func() { client.OnRetry(1, 3, time.Second, providerErr) }),

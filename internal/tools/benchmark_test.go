@@ -44,7 +44,7 @@ func BenchmarkListFiles_FlatDirectory(b *testing.B) {
 func BenchmarkListFiles_DeepTree(b *testing.B) {
 	tmpDir := b.TempDir()
 
-	// Create 4-level deep directory structure with files at each level
+	// The tree is 4 levels deep, with files at each level.
 	for d1 := range 3 {
 		p1 := filepath.Join(tmpDir, fmt.Sprintf("dir_%d", d1))
 		for d2 := range 3 {
@@ -79,19 +79,19 @@ func BenchmarkListFiles_DeepTree(b *testing.B) {
 	}
 }
 
-// BenchmarkListFiles_IgnoredPruning verifies that junk folders (.git, node_modules, vendor)
-// containing thousands of mock entries are pruned immediately without descending.
+// BenchmarkListFiles_IgnoredPruning measures a listing in which the ignored folders (.git,
+// node_modules, vendor), with 50 files each, are skipped.
 func BenchmarkListFiles_IgnoredPruning(b *testing.B) {
 	tmpDir := b.TempDir()
 
-	// Create real source files
+	// These source files are not ignored.
 	for i := range 20 {
 		if err := os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf("main_%d.go", i)), []byte("package main"), 0644); err != nil {
 			b.Fatal(err)
 		}
 	}
 
-	// Create heavy ignored directories
+	// These directories are ignored and have 50 files each.
 	heavyDirs := []string{".git/objects/pack", "node_modules/@types/react", "vendor/github.com/heavy/pkg"}
 	for _, dir := range heavyDirs {
 		fullPath := filepath.Join(tmpDir, dir)
@@ -124,8 +124,6 @@ func BenchmarkListFiles_IgnoredPruning(b *testing.B) {
 		}
 	}
 }
-
-// --- Session Serialization Benchmarks ---
 
 // buildBenchmarkHTML returns an HTML page of roughly size bytes mixing the markup that
 // htmlToText has to handle: headings, paragraphs, links, lists, code, scripts and styles.

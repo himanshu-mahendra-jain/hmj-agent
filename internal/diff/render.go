@@ -42,6 +42,9 @@ type Row struct {
 	// Notice marks rows the renderer adds itself (separators, truncation notes), as
 	// opposed to file content.
 	Notice bool
+	// HunkHeader marks the "@@ -old,count +new,count @@" rows. File content can contain "@@"
+	// too, so a row's text does not tell the two apart.
+	HunkHeader bool
 }
 
 // Render turns the diff into display rows. paint may be nil (plain text).
@@ -56,7 +59,7 @@ func (f *File) Render(paint PaintFunc) []Row {
 	gw := f.MaxNumber()
 
 	var rows []Row
-	// File header: path + change statistics.
+	// The first row is the file header: the path and the change statistics.
 	stats := f.StatSummary()
 	headerPad := strings.Repeat(" ", gw+1)
 	rows = append(rows, Row{
@@ -65,36 +68,47 @@ func (f *File) Render(paint PaintFunc) []Row {
 		Body:   paint(f.Path, StylePath) + paint("  "+stats, StyleAccent),
 		Raw:    f.Path + "  " + stats,
 	})
-	// Hunk headers live under the same gutter.
+	// A hunk header is padded by the gutter's width, as the file header is.
 	hunkPad := strings.Repeat(" ", gw+1)
 	for i, h := range f.Hunks {
 		if i > 0 {
 			rows = append(rows, Row{Glyph: paint("···", StyleFaint), Raw: "···", Notice: true})
 		}
 		rows = append(rows, Row{
-			Number: paint(hunkPad, StyleLineNum),
-			Glyph:  paint("@", StyleAccent),
-			Body:   paint(h.HeaderOf(), StyleAccent),
-			Raw:    h.HeaderOf(),
+			Number:     paint(hunkPad, StyleLineNum),
+			Glyph:      paint("@", StyleAccent),
+			Body:       paint(h.HeaderOf(), StyleAccent),
+			Raw:        h.HeaderOf(),
+			HunkHeader: true,
 		})
 		for _, l := range h.Lines {
 			rows = append(rows, renderLine(l, gw, paint))
 		}
 	}
 
-	if f.NewlineMissingOld || f.NewlineMissingNew {
-		rows = append(rows, Row{
-			Glyph: paint(" ", StyleFaint),
-			Body:  paint("\\ No newline at end of file", StyleFaint),
-			Raw:   "\\ No newline at end of file",
-		})
+	if note := f.newlineNote(); note != "" {
+		rows = append(rows, Row{Glyph: paint(" ", StyleFaint), Body: paint(note, StyleFaint), Raw: note})
 	}
 
 	if f.Truncated && f.Omitted > 0 {
-		note := fmt.Sprintf("… %d more changed lines not shown", f.Omitted)
+		note := fmt.Sprintf("… %d more changed %s not shown", f.Omitted, lineWord(f.Omitted))
 		rows = append(rows, Row{Glyph: paint("…", StyleFaint), Body: paint(note, StyleFaint), Raw: note, Notice: true})
 	}
 	return rows
+}
+
+// newlineNote says what the diff's rows cannot show about the end of the file: that its last
+// line has no newline, or that the change added or removed that newline.
+func (f *File) newlineNote() string {
+	switch {
+	case f.NewlineMissingOld && f.NewlineMissingNew:
+		return "\\ No newline at end of file"
+	case f.NewlineMissingOld:
+		return "\\ Newline added at end of file"
+	case f.NewlineMissingNew:
+		return "\\ Newline removed at end of file"
+	}
+	return ""
 }
 
 // renderLine assembles one row with unified, vertically aligned line numbers.
@@ -155,15 +169,25 @@ func (h Hunk) HeaderOf() string {
 	return fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldCount, h.NewStart, h.NewCount)
 }
 
+// lineWord returns the noun for a count of n lines.
+func lineWord(n int) string {
+	if n == 1 {
+		return "line"
+	}
+	return "lines"
+}
+
 // StatSummary returns a human summary such as "+5 / -5 lines".
 func (f *File) StatSummary() string {
 	switch {
-	case f.Added == 0 && f.Removed == 0:
+	case f.Empty():
 		return "no changes"
+	case f.Added == 0 && f.Removed == 0:
+		return "newline only"
 	case f.Removed == 0:
-		return fmt.Sprintf("+%d lines", f.Added)
+		return fmt.Sprintf("+%d %s", f.Added, lineWord(f.Added))
 	case f.Added == 0:
-		return fmt.Sprintf("-%d lines", f.Removed)
+		return fmt.Sprintf("-%d %s", f.Removed, lineWord(f.Removed))
 	default:
 		return fmt.Sprintf("+%d / -%d lines", f.Added, f.Removed)
 	}

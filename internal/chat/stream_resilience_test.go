@@ -123,7 +123,7 @@ func TestAnthropicThinkingBlocksRoundTrip(t *testing.T) {
 		t.Errorf("last assistant block = %q, want tool_use", last.Type)
 	}
 
-	// The wire payload carries the signature and adaptive thinking with summarized display.
+	// The wire payload has the signature and adaptive thinking with summarized display.
 	body, err := json.Marshal(anthropicRequestFor(config.Model{ID: "m"}, []Message{msg}, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -138,11 +138,13 @@ func TestAnthropicThinkingBlocksRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAnthropicToolErrorIsMarked checks that a failed tool result is sent with is_error set.
+// TestAnthropicToolErrorIsMarked checks that a failed tool result is sent with is_error set,
+// and that output is not taken for a failure because its first line begins with "error:", as
+// a compiler's or a log file's may.
 func TestAnthropicToolErrorIsMarked(t *testing.T) {
 	_, msgs := convertMessagesToAnthropic([]Message{
-		{Role: "tool", ToolCallID: "a", Content: "error: no such file"},
-		{Role: "tool", ToolCallID: "b", Content: "ok"},
+		{Role: "tool", ToolCallID: "a", Content: "error: no such file", IsError: true},
+		{Role: "tool", ToolCallID: "b", Content: "error: disk quota exceeded\n12:00 retrying"},
 	})
 	if len(msgs) != 1 || len(msgs[0].Content) != 2 {
 		t.Fatalf("messages = %+v", msgs)
@@ -152,7 +154,30 @@ func TestAnthropicToolErrorIsMarked(t *testing.T) {
 	}
 }
 
-// TestAnthropicThinkingNotCacheMarked checks that the cache breakpoint never lands on a thinking
+// TestToolFailureFlagInASavedMessage checks the saved form of the flag: a result that did not
+// fail is written without it, as it was before the flag existed, and a failure reads back.
+func TestToolFailureFlagInASavedMessage(t *testing.T) {
+	plain, err := json.Marshal(Message{Role: "tool", ToolCallID: "a", Content: "ok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "is_error") {
+		t.Errorf("a result that did not fail is saved as %s; want no is_error", plain)
+	}
+	failed, err := json.Marshal(Message{Role: "tool", ToolCallID: "a", Content: "error: boom", IsError: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Message
+	if err := json.Unmarshal(failed, &back); err != nil {
+		t.Fatal(err)
+	}
+	if !back.IsError {
+		t.Errorf("a failure saved as %s read back without the flag", failed)
+	}
+}
+
+// TestAnthropicThinkingNotCacheMarked checks that the cache breakpoint is never put on a thinking
 // block, which the API rejects.
 func TestAnthropicThinkingNotCacheMarked(t *testing.T) {
 	msgs := []Message{
@@ -220,8 +245,8 @@ func TestAnthropicAuthHeaders(t *testing.T) {
 	}
 }
 
-// TestAnthropicOverloadedBeforeOutputIsRetried checks that an overloaded_error event sent before any
-// output is retried, and the retry's reply is returned.
+// TestAnthropicOverloadedBeforeOutputIsRetried checks that an overloaded_error event sent before
+// any output is retried, and the retry's reply is returned.
 func TestAnthropicOverloadedBeforeOutputIsRetried(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +307,19 @@ func TestAnthropicRefusalDetails(t *testing.T) {
 }
 
 // TestRetryableStatus529 checks that the overloaded HTTP status is retryable.
+// A provider gets as long to send its response headers as a stream may stay silent. With a
+// shorter wait, a server that sends its headers only with the first token fails a turn that
+// the same silence after the headers would not.
+func TestResponseHeadersMayTakeAsLongAsAStreamMayStall(t *testing.T) {
+	transport, ok := NewClient(config.Config{}).HTTPClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the client does not use an http.Transport")
+	}
+	if transport.ResponseHeaderTimeout != StreamIdleTimeout {
+		t.Errorf("response header timeout = %s, stream idle timeout = %s; want them equal", transport.ResponseHeaderTimeout, StreamIdleTimeout)
+	}
+}
+
 func TestRetryableStatus529(t *testing.T) {
 	if !IsRetryableStatusCode(529) {
 		t.Error("529 must be retryable")
@@ -355,8 +393,8 @@ func TestStreamStallBeforeOutputIsRetried(t *testing.T) {
 }
 
 // TestAnthropicWireOmitsOnlyAbsentFields checks that a no-argument tool_use keeps its input object,
-// that an empty thinking text is still sent, and that a successful tool result carries no is_error.
-// The json/v2 omitempty tag would drop the first two and send the last one.
+// that an empty thinking text is still sent, and that a successful tool result has no is_error. The
+// json/v2 omitempty tag would drop the first two and send the last one.
 func TestAnthropicWireOmitsOnlyAbsentFields(t *testing.T) {
 	_, msgs := convertMessagesToAnthropic([]Message{
 		{Role: "assistant", Blocks: []Block{{Type: "thinking", Signature: "s"}}, ToolCalls: []ToolCall{{ID: "t1", Function: ToolCallFunction{Name: "list_files"}}}},

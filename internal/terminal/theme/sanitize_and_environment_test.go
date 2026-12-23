@@ -64,7 +64,7 @@ func TestStripANSIHandlesUnterminatedSequences(t *testing.T) {
 	}
 }
 
-func TestSGRHelpersWhenEnabledAndDisabled(t *testing.T) {
+func TestSGRCodesWhenEnabledAndDisabled(t *testing.T) {
 	SetEnabled(true)
 	t.Cleanup(func() { SetEnabled(false) })
 
@@ -174,6 +174,8 @@ func TestFormatDiffStatsAccessibleForms(t *testing.T) {
 		{3, 0, "[+3 lines]"},
 		{0, 2, "[-2 lines]"},
 		{4, 1, "[+4 / -1 lines]"},
+		{1, 0, "[+1 line]"},
+		{0, 1, "[-1 line]"},
 	}
 	for _, tc := range tests {
 		if got := FormatDiffStats(tc.added, tc.removed); got != tc.want {
@@ -192,6 +194,8 @@ func TestFormatDiffStatsPlainForms(t *testing.T) {
 		{5, 0, "+5 lines"},
 		{0, 7, "-7 lines"},
 		{2, 3, "+2 / -3 lines"},
+		{1, 0, "+1 line"},
+		{0, 1, "-1 line"},
 	}
 	for _, tc := range tests {
 		if got := FormatDiffStats(tc.added, tc.removed); got != tc.want {

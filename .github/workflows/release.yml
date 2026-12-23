@@ -9,13 +9,22 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-# 1. Broadly secure the workflow by defaulting all tokens to read-only
-permissions: read-all
+# Every job may only read the repository. Only the publish job is given write access.
+permissions:
+  contents: read
+
+# bash is named explicitly because GitHub then runs it with pipefail, so a step fails when any
+# command in a pipe fails. With no shell named, only the last command of a pipe is checked.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
     name: Build & Test Artifacts
     runs-on: ubuntu-26.04
+    # The limit ends a job that hangs, which GitHub would otherwise leave running for six hours.
+    timeout-minutes: 30
 
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -30,12 +39,12 @@ jobs:
           fi
 
       - name: Checkout Code
-        # Pinned to actions/checkout v7.0.1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Checked before the slow steps, so a malformed tag or a missing changelog fails in seconds.
+      # The tag and the changelog are checked before the slow steps, so a malformed tag or a
+      # missing changelog section fails in seconds.
       - name: Get Version From Tag
         id: version
         run: |
@@ -52,7 +61,6 @@ jobs:
           echo "Building $VERSION"
 
       - name: Set up Go
-        # Pinned to actions/setup-go v7.0.0
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: 'go.mod'
@@ -63,9 +71,14 @@ jobs:
           lsb_release -a
           go version
 
-      # Same targets as a local `make`, so releases are held to the same bar as CI.
+      # These steps run the targets that a local `make` and CI run, so a release passes the
+      # checks every commit passes.
       - name: Check Formatting, go fix & Vet
         run: make check
+
+      # GitHub's Ubuntu runners come with shellcheck installed.
+      - name: Lint install.sh
+        run: make shellcheck
 
       - name: Scan For Known Vulnerabilities
         run: make vuln
@@ -79,8 +92,9 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/hmj-linux-amd64 .
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/hmj-linux-arm64 .
 
-      # go build stamps the version only for a clean checkout of the tagged commit; anything else
-      # reports "dev", so prove both binaries carry the tag and the amd64 one prints it.
+      # go build stamps the version only for a clean checkout of the tagged commit, and anything
+      # else reports "dev". This step checks that both binaries contain the tag and that the
+      # amd64 one prints it. The arm64 one cannot run on this runner, and the next job runs it.
       - name: Verify Binary Version
         run: |
           VERSION="${{ steps.version.outputs.version }}"
@@ -110,7 +124,7 @@ jobs:
             mkdir -p "${pkg}/hmj"
             install -m 0755 "dist/hmj-linux-${arch}" "${pkg}/hmj/hmj"
 
-            # Checksum of the binary inside the archive
+            # The archive includes a checksum of its own binary.
             (
               cd "${pkg}/hmj" \
                 && sha256sum hmj > SHA256SUMS.txt
@@ -118,7 +132,7 @@ jobs:
             tar -czf "${pkg}.tar.gz" -C "${pkg}" hmj
           done
 
-          # Checksums for verifying downloaded tarballs
+          # install.sh checks a downloaded tarball against these sums.
           (
             cd dist \
               && sha256sum hmj-*.tar.gz > SHA256SUMS.txt
@@ -128,7 +142,7 @@ jobs:
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           if [ -f CHANGELOG.md ]; then
-            awk "/^## \\[*${VERSION}\\]*/{flag=1; next} /^## /{flag=0} /^\\[[0-9a-zA-Z._-]+\\]:/{flag=0} flag" CHANGELOG.md > RELEASE_NOTES.md
+            awk -v heading="## [${VERSION}]" 'index($0, heading) == 1 {flag=1; next} /^## /{flag=0} /^\[[0-9a-zA-Z._-]+\]:/{flag=0} flag' CHANGELOG.md > RELEASE_NOTES.md
           fi
 
           if [ ! -s RELEASE_NOTES.md ]; then
@@ -136,7 +150,6 @@ jobs:
           fi
 
       - name: Upload Build Artifacts & Notes
-        # Pinned to actions/upload-artifact v7.0.2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hmj-${{ steps.version.outputs.version }}-linux
@@ -146,18 +159,57 @@ jobs:
             RELEASE_NOTES.md
           retention-days: 7
 
+  # The build job runs on amd64 and cannot start the arm64 binary. This job unpacks the arm64
+  # tarball on an arm64 runner the way install.sh does and runs the binary, so a release is
+  # not published with an arm64 binary that does not start.
+  verify-arm64:
+    name: Run The arm64 Binary
+    runs-on: ubuntu-24.04-arm
+    needs: build
+    timeout-minutes: 10
+
+    steps:
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hmj-${{ needs.build.outputs.version }}-linux
+          path: release-artifacts
+
+      - name: Check The Sum And Run The Binary
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # download-artifact may keep the dist/ subdirectory of the uploaded paths.
+          cd release-artifacts
+          if [ -d dist ]; then cd dist; fi
+
+          tarball="hmj-${VERSION}-linux-arm64.tar.gz"
+          awk -v name="$tarball" '$2 == name' SHA256SUMS.txt | sha256sum -c -
+          tar -xzf "$tarball" hmj/hmj
+
+          reported=$(hmj/hmj --version)
+          echo "$reported"
+          case "$reported" in
+            "HMJ Agent ${VERSION} ("*) ;;
+            *)
+              echo "::error::The arm64 hmj --version printed '${reported}', expected 'HMJ Agent ${VERSION} (...)'."
+              exit 1
+              ;;
+          esac
+
   publish:
     name: Create Draft Release
     runs-on: ubuntu-26.04
-    needs: build
-    
-    # 2. Grant write permissions strictly to this isolated job
+    needs: [build, verify-arm64]
+    timeout-minutes: 10
+
+    # This job alone can write to the repository, which creating a release needs. It checks out
+    # no code and only uploads what the build job produced.
     permissions:
       contents: write
 
     steps:
       - name: Download Build Artifacts
-        # Pinned to actions/download-artifact v8.0.2
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hmj-${{ needs.build.outputs.version }}-linux
@@ -170,10 +222,10 @@ jobs:
         run: |
           VERSION="${{ needs.build.outputs.version }}"
           
-          # Run the creation entirely within the downloaded artifact directory
           cd release-artifacts
 
-          # Flatten dist/ if download-artifact preserved the subdirectory
+          # download-artifact may keep the dist/ subdirectory of the uploaded paths. The files
+          # are moved up, so the names given to gh below match either way.
           if [ -d dist ]; then
             mv dist/* .
             rmdir dist 2>/dev/null || true
@@ -182,7 +234,7 @@ jobs:
           ls -la
 
           gh release create "v${VERSION}" \
-            *.tar.gz \
+            ./*.tar.gz \
             SHA256SUMS.txt \
             --verify-tag \
             --title "v${VERSION}" \

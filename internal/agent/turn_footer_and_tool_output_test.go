@@ -29,7 +29,7 @@ func TestTurnFooterReportsCacheAndTruncation(t *testing.T) {
 			"\"usage\":{\"input_tokens\":1000,\"output_tokens\":50,\"total_tokens\":1050,\"prompt_details\":{\"cached_tokens\":800}}}}\n\n")
 	})
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	out := captureOutput(t, func() {
@@ -65,7 +65,7 @@ func TestTurnFooterCountsAnthropicCacheReads(t *testing.T) {
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"mock": {BaseURL: p.srv.URL, API: config.APIAnthropic, Models: []config.Model{{ID: "mock-model"}}},
 	}}
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	out := captureOutput(t, func() {
@@ -146,13 +146,13 @@ func TestTurnFooterNamesFastMode(t *testing.T) {
 	}
 }
 
-// TestUnknownToolCallIsAnsweredWithAnError checks that a call to a tool the runner does not
-// have is answered with an error the model can read, and the turn carries on.
+// TestUnknownToolCallIsAnsweredWithAnError checks that a call to a tool the runner does not have
+// is answered with an error the model can read, and the turn goes on.
 func TestUnknownToolCallIsAnsweredWithAnError(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, toolCallReply("teleport", `{"to":"mars"}`), textReply("sorry"))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	var out string
@@ -169,12 +169,12 @@ func TestUnknownToolCallIsAnsweredWithAnError(t *testing.T) {
 	}
 	var answered bool
 	for _, m := range conv.Messages {
-		if m.Role == "tool" && m.ToolCallID == "call_1" && m.Content == want {
+		if m.Role == "tool" && m.ToolCallID == "call_1" && m.Content == want && m.IsError {
 			answered = true
 		}
 	}
 	if !answered {
-		t.Errorf("tool call not answered with %q: %+v", want, conv.Messages)
+		t.Errorf("tool call not answered with %q, marked as a failure: %+v", want, conv.Messages)
 	}
 	if reqs := p.Requests(); len(reqs) != 2 || !strings.Contains(reqs[1], "unknown tool") {
 		t.Errorf("the error was not sent back to the model (%d requests)", len(reqs))
@@ -184,8 +184,8 @@ func TestUnknownToolCallIsAnsweredWithAnError(t *testing.T) {
 	}
 }
 
-// TestReadFileForDiffBestEffort checks that the file read for a diff preview never fails
-// loudly: no path, an unresolvable home directory or a missing file just mean "no old text".
+// TestReadFileForDiffBestEffort checks that the file read for a diff preview never fails loudly:
+// no path, an unresolvable home directory or a missing file only mean "no old text".
 func TestReadFileForDiffBestEffort(t *testing.T) {
 	t.Setenv("HOME", "")
 	for _, path := range []string{"", "~/notes.txt", "/nonexistent/hmj/file"} {
@@ -198,10 +198,10 @@ func TestReadFileForDiffBestEffort(t *testing.T) {
 // TestEmptyToolResultShowsOnlyItsDuration checks that a tool that printed nothing still
 // shows how long it ran, and nothing at all without a duration.
 func TestEmptyToolResultShowsOnlyItsDuration(t *testing.T) {
-	if out := captureOutput(t, func() { printExpandedToolResult("run_command", "\n", 2*time.Second) }); !strings.Contains(out, "(2.0s)") {
+	if out := captureOutput(t, func() { printExpandedToolResult("run_command", "\n", false, 2*time.Second) }); !strings.Contains(out, "(2.0s)") {
 		t.Errorf("output = %q, want the duration", out)
 	}
-	if out := captureOutput(t, func() { printExpandedToolResult("run_command", "") }); out != "" {
+	if out := captureOutput(t, func() { printExpandedToolResult("run_command", "", false) }); out != "" {
 		t.Errorf("output = %q, want nothing", out)
 	}
 }
@@ -232,7 +232,7 @@ func TestReasoningBeforeToolCallIsClosed(t *testing.T) {
 		toolCallReply("teleport", `{}`)(w, r)
 	}, textReply("done"))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	var out string
@@ -259,7 +259,7 @@ func TestFailedRequestIsRecordedInTheTranscript(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, statusReply(http.StatusBadRequest, `{"error":{"message":"context too long"}}`))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	var err error

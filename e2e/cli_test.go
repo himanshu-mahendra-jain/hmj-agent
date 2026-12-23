@@ -76,7 +76,7 @@ func TestProcessSigintExitCleanly(t *testing.T) {
 		t.Fatalf("expected exit code 130 on SIGINT, got %d", exitCode)
 	}
 
-	// Verify output ends with a newline so bash prompt starts on a new line
+	// The output must end with a newline, so the shell prompt starts on a new line.
 	outStr := output.String()
 	if !strings.HasSuffix(outStr, "\n") {
 		t.Fatalf("expected output to end with newline on SIGINT, got: %q", outStr)

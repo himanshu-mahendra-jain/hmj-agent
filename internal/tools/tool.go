@@ -10,7 +10,7 @@ import (
 	"hmj-agent/v2/internal/chat"
 )
 
-// Limits applied by the built-in tools.
+// These limits apply to the built-in tools.
 const (
 	// MaxReadableFileSize is the largest file read_file will load.
 	MaxReadableFileSize = 10 * 1024 * 1024
@@ -20,7 +20,8 @@ const (
 	MaxWritableFileSize = 10 * 1024 * 1024
 	// MaxReadFileLines is how many lines read_file returns when the call sets no limit.
 	MaxReadFileLines = 2000
-	// MaxReadFileBytes caps the text read_file returns in one call, whether or not a limit is given.
+	// MaxReadFileBytes caps the text read_file returns in one call, whether or not a limit is
+	// given.
 	MaxReadFileBytes = 256 * 1024
 	// MaxCommandOutputBytes is the combined stdout and stderr kept from run_command.
 	MaxCommandOutputBytes = 64 * 1024
@@ -35,7 +36,7 @@ const (
 	MaxFetchOutputBytes = 64 * 1024
 )
 
-// User-Agent headers. Web pages get a generic browser string that does not single out
+// These are the User-Agent headers. Web pages get a generic browser string that does not single out
 // this tool; the search APIs get an identifying one, which Wikipedia's API policy requires.
 const (
 	browserUserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"

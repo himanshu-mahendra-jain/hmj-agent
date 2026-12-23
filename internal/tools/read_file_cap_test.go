@@ -48,8 +48,8 @@ func numberedLines(n int, width int) string {
 	return sb.String()
 }
 
-// TestReadFileDefaultLineCap checks that a read with no limit stops at MaxReadFileLines and that the
-// trailer names the offset that continues it, and that the next read picks up exactly there.
+// TestReadFileDefaultLineCap checks that a read with no limit stops at MaxReadFileLines and that
+// the trailer names the offset that continues it, and that the next read continues exactly there.
 func TestReadFileDefaultLineCap(t *testing.T) {
 	path := writeReadFixture(t, numberedLines(3000, 4))
 	out := readWith(t, path, 0, 0)
@@ -71,8 +71,8 @@ func TestReadFileDefaultLineCap(t *testing.T) {
 	}
 }
 
-// TestReadFileByteCapWithoutLimit checks that long lines are cut by the byte cap before the line cap,
-// and that the trailer reports where to continue.
+// TestReadFileByteCapWithoutLimit checks that long lines are cut by the byte cap before the line
+// cap, and that the trailer reports where to continue.
 func TestReadFileByteCapWithoutLimit(t *testing.T) {
 	line := strings.Repeat("x", 4095)
 	path := writeReadFixture(t, strings.Repeat(line+"\n", 100))
@@ -89,8 +89,9 @@ func TestReadFileByteCapWithoutLimit(t *testing.T) {
 	}
 }
 
-// TestReadFileExplicitLimitHonouredUpToByteCap checks that an explicit limit within the caps returns
-// exactly those lines with no trailer, and that a limit past the byte cap is cut with a trailer.
+// TestReadFileExplicitLimitHonouredUpToByteCap checks that an explicit limit within the caps
+// returns exactly those lines with no trailer, and that a limit past the byte cap is cut with a
+// trailer.
 func TestReadFileExplicitLimitHonouredUpToByteCap(t *testing.T) {
 	small := writeReadFixture(t, numberedLines(50, 3))
 	out := readWith(t, small, 0, 10)

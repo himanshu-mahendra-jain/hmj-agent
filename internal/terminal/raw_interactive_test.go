@@ -19,7 +19,7 @@ func TestHasInputPendingAndFlushStdin(t *testing.T) {
 	defer r.Close()
 	defer w.Close()
 
-	// Initially empty: hasInputPending should return false within 10ms
+	// Nothing has been written, so hasInputPending must return false within 10ms.
 	has, err := hasInputPending(r.Fd(), 10*time.Millisecond)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -28,7 +28,7 @@ func TestHasInputPendingAndFlushStdin(t *testing.T) {
 		t.Fatal("expected no input pending on empty pipe")
 	}
 
-	// Write 1 byte: hasInputPending should return true
+	// After one byte is written, hasInputPending must return true.
 	if _, err := w.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +61,17 @@ func TestReadEscapeSeq(t *testing.T) {
 	seq := readEscapeSeq(int(r.Fd()))
 	if seq != "[A" {
 		t.Fatalf("expected '[A', got %q", seq)
+	}
+}
+
+// TestReadEscapeSeqIsBounded checks that a run of bytes without a final byte is read only up to
+// the longest sequence taken for a key, and the rest is left as input.
+func TestReadEscapeSeqIsBounded(t *testing.T) {
+	env := newMenuEnv(t)
+	env.feed("[" + strings.Repeat("1", 3*maxEscapeSeqBytes))
+	env.closeInput()
+	if seq := readEscapeSeq(int(os.Stdin.Fd())); len(seq) != maxEscapeSeqBytes {
+		t.Errorf("read %d bytes, want %d", len(seq), maxEscapeSeqBytes)
 	}
 }
 
@@ -141,7 +152,12 @@ func TestReadStringRaw(t *testing.T) {
 		{"Backspace erases", "", "abcd\x7f\x08e\r", "abe", true},
 		{"Backspace on empty", "", "\x7fa\r", "a", true},
 		{"surrounding spaces trimmed", "", "  name  \r", "name", true},
-		{"non-ASCII ignored", "", "caf\xc3\xa9\r", "caf", true},
+		{"characters outside ASCII are typed", "", "caf\xc3\xa9 \xe0\xa4\xa8\xe0\xa4\xae \xe2\x98\x95\r", "café नम ☕", true},
+		{"Backspace erases a whole character", "né", "\x7f\x7fo\r", "o", true},
+		{"a stray byte is dropped and the next key kept", "", "caf\xe9\r", "caf", true},
+		{"a character cut short is dropped", "", "a\xe2\x98b\r", "ab", true},
+		{"a C1 control character is dropped", "", "a\xc2\x9bb\r", "ab", true},
+		{"a key after a stray byte still cancels", "", "a\xe9\x1b", "", false},
 		{"Enter then more keys", "", "a\rbc", "a", true},
 		{"Esc", "old", "abc\x1b", "", false},
 		{"Up arrow", "", "abc\x1b[A", "", false},
@@ -200,7 +216,7 @@ func openPTY() (master, slave *os.File, err error) {
 	return master, slave, nil
 }
 
-func TestReadSeamlessInputPTY(t *testing.T) {
+func TestReadPromptInputPTY(t *testing.T) {
 	master, slave, err := openPTY()
 	if err != nil {
 		t.Fatalf("opening a PTY: %v", err)
@@ -216,14 +232,14 @@ func TestReadSeamlessInputPTY(t *testing.T) {
 
 	reader := bufio.NewReader(slave)
 
-	// 1. Normal line typing + Enter
+	// A typed line ends with Enter.
 	go func() {
 		time.Sleep(10 * time.Millisecond)
 		if _, err := master.Write([]byte("hello world\r")); err != nil {
 			t.Errorf("failed to write to PTY master: %v", err)
 		}
 	}()
-	input, action, err := ReadSeamlessInput(reader, nil)
+	input, action, err := ReadPromptInput(reader, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -231,14 +247,14 @@ func TestReadSeamlessInputPTY(t *testing.T) {
 		t.Fatalf("expected ('hello world', ActionNone), got (%q, %v)", input, action)
 	}
 
-	// 2. Bracketed paste mode: \x1b[200~line1\nline2\x1b[201~\r
+	// A bracketed paste of two lines is followed by Enter.
 	go func() {
 		time.Sleep(10 * time.Millisecond)
 		if _, err := master.Write([]byte("\x1b[200~first line\nsecond line\x1b[201~\r")); err != nil {
 			t.Errorf("failed to write paste sequence to PTY master: %v", err)
 		}
 	}()
-	input, action, err = ReadSeamlessInput(reader, nil)
+	input, action, err = ReadPromptInput(reader, nil)
 	if err != nil {
 		t.Fatalf("unexpected error on paste: %v", err)
 	}
@@ -263,7 +279,7 @@ func TestReadSeamlessInputPTY(t *testing.T) {
 				t.Errorf("failed to write key 0x%02x to PTY master: %v", k, err)
 			}
 		}(c.key)
-		_, act, err := ReadSeamlessInput(reader, nil)
+		_, act, err := ReadPromptInput(reader, nil)
 		if err != nil {
 			t.Fatalf("unexpected error on shortcut key 0x%02x: %v", c.key, err)
 		}
@@ -280,7 +296,7 @@ func TestReadSeamlessInputPTY(t *testing.T) {
 			t.Errorf("failed to write control keys to PTY master: %v", err)
 		}
 	}()
-	input, action, err = ReadSeamlessInput(reader, nil)
+	input, action, err = ReadPromptInput(reader, nil)
 	if err != nil {
 		t.Fatalf("unexpected error after unbound control keys: %v", err)
 	}

@@ -111,8 +111,8 @@ func TestScaleColumnWidths(t *testing.T) {
 	}
 }
 
-// A reply that ends in a table row without a trailing newline must still print that row:
-// Flush used to buffer it as a table line without opening the table.
+// A reply that ends in a table row without a trailing newline must still print that row.
+// Flush must open the table for it, as a complete line would.
 func TestMarkdownStreamerFlushKeepsFinalTableRow(t *testing.T) {
 	var out strings.Builder
 	s := NewMarkdownStreamer(func(text string) { out.WriteString(text) })

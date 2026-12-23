@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -65,38 +66,42 @@ func readConfirmRaw(prompt string) bool {
 	return confirmed
 }
 
-// readStringRaw reads a line of text: printable characters type, Backspace erases and Enter
-// submits. Like readConfirmRaw, any other key (Esc, an arrow, Tab, Ctrl+C, Ctrl+D or another
-// control key) cancels, and the rest of its burst, such as an arrow's escape sequence, is
-// discarded so it cannot leak into the menu.
+// readStringRaw reads a line of text: printable characters type, Backspace erases a character
+// and Enter submits. Like readConfirmRaw, any other key (Esc, an arrow, Tab, Ctrl+C, Ctrl+D
+// or another control key) cancels, and the rest of its burst, such as an arrow's escape
+// sequence, is discarded so it cannot leak into the menu.
 func readStringRaw(fd int, prompt string, initial string) (string, bool) {
-	var val strings.Builder
-	val.WriteString(initial)
+	val := initial
 	b := make([]byte, 1)
+	ahead := false // readRune has read a key past the character it was completing, into b
 	for {
 		cursor := " "
 		if theme.Enabled() {
 			cursor = theme.Mark(" ")
 		}
-		shown := clipStart(val.String(), rowWidth()-len("  ")-VisibleWidth(prompt)-1)
+		shown := clipStart(val, rowWidth()-len("  ")-VisibleWidth(prompt)-1)
 		os.Stdout.WriteString(fmt.Sprintf("\r\033[2K  %s%s%s", theme.Info(prompt), shown, cursor))
-		n, err := os.Stdin.Read(b)
-		if err != nil || n == 0 {
-			return "", false
+		if !ahead {
+			if n, err := os.Stdin.Read(b); err != nil || n == 0 {
+				return "", false
+			}
 		}
+		ahead = false
 		switch ch := b[0]; {
 		case ch == '\r' || ch == '\n':
 			flushStdin()
-			return strings.TrimSpace(val.String()), true
+			return strings.TrimSpace(val), true
 		case ch == 0x7f || ch == 0x08: // Backspace
-			s := val.String()
-			if len(s) > 0 {
-				val.Reset()
-				val.WriteString(s[:len(s)-1])
-			}
+			_, size := utf8.DecodeLastRuneInString(val)
+			val = val[:len(val)-size]
 		case ch >= 32 && ch <= 126:
-			val.WriteByte(ch)
-		case ch >= 0x80: // Bytes of a non-ASCII character are not typed, but do not cancel
+			val += string(ch)
+		case ch >= utf8.RuneSelf: // the first byte of a character outside ASCII
+			r, next, more := readRune(fd, ch)
+			if r != utf8.RuneError {
+				val += string(r)
+			}
+			b[0], ahead = next, more
 		default: // Esc, an arrow, Tab, Ctrl+C, Ctrl+D or another control key cancels
 			flushStdin()
 			return "", false
@@ -106,11 +111,10 @@ func readStringRaw(fd int, prompt string, initial string) (string, bool) {
 
 // InteractiveSelect displays a searchable, scrollable menu in terminal raw mode. In
 // accessibility mode it prints a numbered list and reads a line instead (see accessibleSelect).
-// Arrow keys (Up/Down) navigate, printable chars filter the list in real-time.
-// Enter confirms, Esc / Ctrl+C cancels.
-// When cb is provided, Ctrl+E renames and Ctrl+D / Delete deletes items.
-// Keys typed before the menu opened are discarded.
-// Returns (selectedItem, confirmed, error).
+// The Up and Down arrows move the highlight, and printable characters filter the list as they
+// are typed. Enter confirms; Esc and Ctrl+C cancel. When cb is given, Ctrl+E renames an item
+// and Ctrl+D or Delete deletes one. Keys typed before the menu opened are discarded. It returns
+// the selected item, whether it was confirmed, and an error.
 func InteractiveSelect(
 	title string,
 	items []SelectItem,
@@ -175,13 +179,13 @@ func interactiveSelect(
 	return m.run()
 }
 
-// Number of item rows visible in the InteractiveSelect menu at once.
+// selectWindowSize is the number of item rows the InteractiveSelect menu shows at once.
 const selectWindowSize = 7
 
 // selectMenuLines is the menu height: title, search line, item window and footer.
 const selectMenuLines = 1 + 1 + selectWindowSize + 1
 
-// selectMenu holds the state of an InteractiveSelect menu while it is on screen.
+// selectMenu is the state of an InteractiveSelect menu while it is on screen.
 type selectMenu struct {
 	title       string
 	fd          int
@@ -242,7 +246,8 @@ func (m *selectMenu) handleKey(ch byte) (SelectItem, bool, bool) {
 	case ch == 0x7f || ch == 0x08: // Backspace
 		m.flashMsg = ""
 		if len(m.query) > 0 {
-			m.setQuery(m.query[:len(m.query)-1])
+			_, size := utf8.DecodeLastRuneInString(m.query)
+			m.setQuery(m.query[:len(m.query)-size])
 			m.render(false)
 		}
 	case ch == 0x15 || ch == 0x17: // Ctrl+U or Ctrl+W clears the search query
@@ -253,6 +258,16 @@ func (m *selectMenu) handleKey(ch byte) (SelectItem, bool, bool) {
 		m.flashMsg = ""
 		m.setQuery(m.query + string(ch))
 		m.render(false)
+	case ch >= utf8.RuneSelf: // So does a character outside ASCII, which this byte starts
+		r, next, more := readRune(m.fd, ch)
+		if r != utf8.RuneError {
+			m.flashMsg = ""
+			m.setQuery(m.query + string(r))
+			m.render(false)
+		}
+		if more {
+			return m.handleKey(next)
+		}
 	}
 	return SelectItem{}, false, false
 }
@@ -387,11 +402,11 @@ func (m *selectMenu) render(firstTime bool) {
 		sb.WriteString(fmt.Sprintf("\033[%dA", selectMenuLines))
 	}
 
-	// Line 1: Title & help
+	// The first line is the title with its key hints.
 	width := rowWidth()
 	sb.WriteString(fmt.Sprintf("\r\033[2K%s\n", theme.Muted(clipEnd(m.title, width))))
 
-	// Line 2: Search line
+	// The second line is the search query.
 	cursor := " "
 	if theme.Enabled() {
 		cursor = theme.Mark(" ")
@@ -399,14 +414,15 @@ func (m *selectMenu) render(firstTime bool) {
 	query := clipStart(m.query, width-len("  > ")-1)
 	sb.WriteString(fmt.Sprintf("\r\033[2K  %s %s%s\n", theme.Prompt(">"), query, cursor))
 
-	// Lines 3 to (3 + selectWindowSize - 1): Items window
+	// The next selectWindowSize lines are the item window.
 	m.writeItemWindow(&sb, width)
 
-	// Last line: Footer
+	// The last line is the footer.
 	m.writeFooter(&sb, width)
 
-	// The cursor rests on the line below the footer, where the delete confirmation and the
-	// rename prompt are drawn. Erase it so an answered prompt does not stay on screen.
+	// The cursor is left on the line below the footer, where the delete confirmation and the
+	// rename prompt are drawn. That line is erased so an answered prompt does not stay on
+	// screen.
 	sb.WriteString("\r\033[2K")
 
 	os.Stdout.WriteString(sb.String())

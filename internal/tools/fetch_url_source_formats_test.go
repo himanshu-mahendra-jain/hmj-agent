@@ -76,6 +76,26 @@ func TestFetchURLIndentsJSON(t *testing.T) {
 	}
 }
 
+// fetch_url makes a page's relative links absolute against the address that answered, which
+// after a redirect is not the one asked for, and keeps the indentation of its code samples.
+func TestFetchURLResolvesLinksAndKeepsCodeIndentation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/docs/new/", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<p>See <a href="api#f">the API</a> and <a href="/top">the top</a>.</p>` +
+			"<pre><code>def f(x):\n    return x\n</code></pre>"))
+	}))
+	defer srv.Close()
+
+	want := "See [the API](" + srv.URL + "/docs/new/api#f) and [the top](" + srv.URL + "/top).\n\n```\ndef f(x):\n    return x\n```"
+	if out := fetch(t, `{"url":"`+srv.URL+`/old"}`); out != want {
+		t.Errorf("got %q, want %q", out, want)
+	}
+}
+
 // fetch_url asks for Markdown first, and keeps a Markdown answer as written, even where it
 // quotes HTML, instead of converting it as a page.
 func TestFetchURLPrefersMarkdown(t *testing.T) {

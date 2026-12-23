@@ -85,6 +85,8 @@ func TestReadFileKeepsTextAsText(t *testing.T) {
 		"cut.txt":   cut,
 		"latin1.c":  "/* caf\xe9 cr\xe8me */\nint main() { return 0; }\n",
 		"ascii.txt": "plain\n",
+		"zones.txt": "MZ Mozambique\nNA Namibia\n",
+		"dex.md":    "dex\nThe dex command converts class files.\n",
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {

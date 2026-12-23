@@ -5,14 +5,39 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"hmj-agent/v2/internal/config"
 )
 
+// TestProbeRequestLimits checks that a probe asks for no less output than the protocol allows, and
+// sets a Gemini thinking level only for a model whose thinking is on.
+func TestProbeRequestLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, api string
+		model     config.Model
+		want, not string
+	}{
+		{"responses", config.APIResponses, config.Model{ID: "m"}, `"max_output_tokens":16`, "effort"},
+		{"gemini", config.APIGemini, config.Model{ID: "m"}, `"thinking_level":"low"`, `"max_output_tokens":16`},
+		{"gemini without thinking", config.APIGemini, config.Model{ID: "m", Thinking: "off"}, `"generation_config":{"max_output_tokens":1}`, "thinking_level"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, body, err := probeRequest(tc.api, "https://example.com", tc.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(body), tc.want) || strings.Contains(string(body), tc.not) {
+				t.Errorf("body is %s, want %s and no %s", body, tc.want, tc.not)
+			}
+		})
+	}
+}
+
 func TestProbeModelWireAPIs(t *testing.T) {
-	// 1. Mock server handling responses, completions, and anthropic
+	// The mock server answers the Responses, Chat Completions and Anthropic routes.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/responses":
@@ -98,7 +123,6 @@ func TestProbeModelWireAPIs(t *testing.T) {
 	client := NewClient(cfg)
 	ctx := context.Background()
 
-	// Probe responses
 	res1 := client.ProbeModel(ctx, config.ModelRef{Provider: "resp_prov", Model: "m-resp"})
 	if res1.Status != StatusHealthy {
 		t.Fatalf("expected healthy for resp_prov, got %s (details: %s)", res1.Status, res1.Details)
@@ -107,31 +131,27 @@ func TestProbeModelWireAPIs(t *testing.T) {
 		t.Fatalf("expected display name 'Model Responses', got %q", res1.ModelName)
 	}
 
-	// Probe completions
 	res2 := client.ProbeModel(ctx, config.ModelRef{Provider: "comp_prov", Model: "m-comp"})
 	if res2.Status != StatusHealthy {
 		t.Fatalf("expected healthy for comp_prov, got %s (details: %s)", res2.Status, res2.Details)
 	}
 
-	// Probe anthropic
 	res3 := client.ProbeModel(ctx, config.ModelRef{Provider: "anth_prov", Model: "m-anth"})
 	if res3.Status != StatusHealthy {
 		t.Fatalf("expected healthy for anth_prov, got %s (details: %s)", res3.Status, res3.Details)
 	}
 
-	// Probe auth error
 	res4 := client.ProbeModel(ctx, config.ModelRef{Provider: "auth_prov", Model: "m-auth"})
 	if res4.Status != StatusAuthError {
 		t.Fatalf("expected auth error for auth_prov, got %s (details: %s)", res4.Status, res4.Details)
 	}
 
-	// Probe rate limit
 	res5 := client.ProbeModel(ctx, config.ModelRef{Provider: "rate_prov", Model: "m-rate"})
 	if res5.Status != StatusRateLimited {
 		t.Fatalf("expected rate limit for rate_prov, got %s (details: %s)", res5.Status, res5.Details)
 	}
 
-	// Test timeout
+	// A server that answers after the context's deadline is reported as a timeout.
 	timeoutCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	cfgSlow := config.Config{
@@ -149,7 +169,7 @@ func TestProbeModelWireAPIs(t *testing.T) {
 		t.Fatalf("expected timeout for slow_prov, got %s (details: %s)", resSlow.Status, resSlow.Details)
 	}
 
-	// Test CheckAllHealth concurrently
+	// CheckAllHealth returns one result for each model.
 	allModels := cfg.AllModels()
 	results := client.CheckAllHealth(ctx, allModels, nil)
 	if len(results) != len(allModels) {

@@ -101,7 +101,8 @@ func TestCtrlCHaltsWhileWaitingForTheFirstToken(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)
 	_, s := start(t, p)
-	// The reply never starts: the provider holds the request until hmj gives up on it.
+	// The reply never starts: the provider leaves the request unanswered until hmj gives
+	// up on it.
 	p.Queue(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	s.Type("slow question\r")
 	waitUntil(t, "the request reaches the provider", func() bool { return len(p.Requests()) == 1 })
@@ -115,7 +116,7 @@ func TestCtrlCHaltsWhileWaitingForTheFirstToken(t *testing.T) {
 }
 
 // Pressing Ctrl+C just as a turn ends, while hmj saves the session and draws the next
-// prompt, must not quit hmj: the key lands on the next prompt instead.
+// prompt, must not quit hmj: the key goes to the next prompt instead.
 func TestCtrlCAsTurnEndsDoesNotQuit(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

@@ -41,11 +41,12 @@ var slashCommandActions = map[string]terminal.ShortcutAction{
 	"/history": terminal.ActionHistory,
 }
 
-// forcedFlags records the display modes set on the command line. An explicit flag wins
-// over the config file, including across config reloads.
+// forcedFlags records the display modes set on the command line. A flag overrides the config
+// file, also when the config is reloaded.
 type forcedFlags struct {
-	accessible   bool
-	highContrast bool
+	accessible      bool
+	highContrast    bool
+	lightBackground bool
 	// strict turns config security warnings into errors.
 	strict bool
 }
@@ -60,8 +61,8 @@ type app struct {
 	runner     *agent.Runner
 	sm         *session.SessionManager
 	forced     forcedFlags
-	// cfgModTime and cfgSize stamp the config file as last loaded, so reloads
-	// can skip files that have not changed.
+	// cfgModTime and cfgSize are the modification time and size of the config file when it was
+	// last loaded. A reload skips a file whose two values are unchanged.
 	cfgModTime time.Time
 	cfgSize    int64
 
@@ -69,8 +70,8 @@ type app struct {
 	// streaming and kills running tool processes.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// busy is held while a turn mutates the active conversation.
-	// Shutdown takes it before saving, so the save never races those writes.
+	// busy has one slot, which a turn occupies while it changes the active conversation. Shutdown
+	// takes the slot before saving, so it never saves while a turn is writing.
 	busy chan struct{}
 	// exiting is taken, and held until the process ends, by whichever of the normal exit and a
 	// signal's shutdown starts the final save first; the other waits for that exit. Otherwise a
@@ -83,8 +84,8 @@ type app struct {
 	// compaction is the compaction started when the last turn ended, running while the next
 	// input is typed; finishCompaction applies it before that input is handled.
 	compaction *agent.Compaction
-	// afterTurn is set when a turn has run since the last prompt, which is then set off from it
-	// by a divider.
+	// afterTurn is true when a turn has run since the last prompt. The next prompt is then
+	// printed after a divider.
 	afterTurn bool
 }
 
@@ -122,9 +123,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	defer a.cancel()
 	defer openAuditTrail(stderr)()
 
-	// Stamp the config as loaded before reading it so a concurrent edit
-	// between stat and read still triggers a reload on the next prompt.
-	a.stampConfigLoaded()
 	a.sm = session.LoadSessionManager(config.DefaultSessionDir(), a.modelRef)
 
 	terminal.SaveOrigTermios()
@@ -136,10 +134,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	conv := a.activateStartupConversation()
 	printWelcome(conv)
+	setWindowTitle(false)
 
 	a.repl(bufio.NewReader(stdin))
 	a.finishCompaction()
-	a.exiting.Lock() // held until the process ends
+	// The lock is never released, because the process ends while this exit has it.
+	a.exiting.Lock()
 	a.saveSession()
 	if err := a.sm.Close(); err != nil {
 		logging.L().Warn("conversation lock not released", "error", err.Error())
@@ -149,8 +149,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 // openAuditTrail starts the audit log of tool runs, the backups of edited files and the saved
-// text of truncated fetch_url pages and run_command outputs, all kept next to the config file. HMJ_AUDIT_LOG moves the audit log, or turns it off when
-// set to "off". It returns a func that closes the log.
+// text of truncated fetch_url pages and run_command outputs, all kept next to the config file.
+// HMJ_AUDIT_LOG moves the audit log, or turns it off when set to "off". It returns a func that
+// closes the log.
 func openAuditTrail(stderr io.Writer) func() {
 	dataDir := filepath.Dir(config.DefaultConfigPath())
 	tools.SetBackupDir(filepath.Join(dataDir, "backups"))
@@ -174,27 +175,28 @@ func openAuditTrail(stderr io.Writer) func() {
 	}
 }
 
-// applyFlags processes the command-line flags in order. Informational flags, --health and
-// an unknown argument finish the run: exit reports that, and code is the process status.
+// applyFlags reads all command-line flags before it acts on any, so their order does not matter
+// and an unknown argument runs nothing. The informational flags, --health and an unknown argument
+// finish the run: exit reports that, and code is the process status. Of several flags that finish
+// the run, the first one counts.
 func applyFlags(args []string, stdout, stderr io.Writer) (forced forcedFlags, code int, exit bool) {
+	action, noColor := "", false
 	for _, arg := range args {
 		switch arg {
 		case "--help", "-h":
-			agent.PrintBanner()
-			return forced, 0, true
+			action = cmp.Or(action, "help")
 		case "--version", "-v":
-			fmt.Fprintf(stdout, "HMJ Agent %s\n", config.VersionString())
-			return forced, 0, true
+			action = cmp.Or(action, "version")
 		case "--health":
-			return forced, runHealth(stdout, stderr), true
+			action = cmp.Or(action, "health")
 		case "--accessible", "-a":
-			theme.SetAccessibility(true)
 			forced.accessible = true
 		case "--high-contrast":
-			theme.SetHighContrast(true)
 			forced.highContrast = true
+		case "--light-background":
+			forced.lightBackground = true
 		case "--no-color":
-			theme.SetEnabled(false)
+			noColor = true
 		case "--strict":
 			forced.strict = true
 		default:
@@ -202,32 +204,49 @@ func applyFlags(args []string, stdout, stderr io.Writer) (forced forcedFlags, co
 			return forced, 2, true
 		}
 	}
-	return forced, 0, false
+	if noColor {
+		theme.SetEnabled(false)
+	}
+	applyDisplayConfig(forced, config.Config{})
+	switch action {
+	case "help":
+		agent.PrintBanner(stdout)
+	case "version":
+		fmt.Fprintf(stdout, "HMJ Agent %s\n", config.VersionString())
+	case "health":
+		code = runHealth(forced, stdout, stderr)
+	}
+	return forced, code, action != ""
 }
 
-// runHealth probes every configured model and writes the report to stdout.
-func runHealth(stdout, stderr io.Writer) int {
+// runHealth probes every configured model and writes the report to stdout. The status is 0
+// only when every model is healthy, so a script can run "hmj --health" as a check. forced has the
+// flags given with it: --strict refuses an insecure config, and the display modes apply.
+func runHealth(forced forcedFlags, stdout, stderr io.Writer) int {
 	cfg, err := loadConfig(config.DefaultConfigPath())
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		agent.PrintHint(stderr, err)
 		return 1
 	}
-	warnConfigSecurity(config.DefaultConfigPath(), cfg)
-	client := chat.NewClient(cfg)
-	client.OnProtocolDetected = func(provider, api string, saved bool) {
-		fmt.Fprintln(stderr, theme.Muted(agent.ProtocolDetectedNotice(provider, api, saved)))
-	}
-	if err := agent.HandleHealthTo(cfg, client, stdout); err != nil {
+	if err := checkConfigSecurity(config.DefaultConfigPath(), cfg, forced.strict); err != nil {
 		fmt.Fprintln(stderr, err)
 		agent.PrintHint(stderr, err)
+		return 1
+	}
+	applyDisplayConfig(forced, cfg)
+	client := chat.NewClient(cfg)
+	client.OnProtocolDetected = func(provider, api string, saved bool) {
+		agent.PrintProtocolDetected(stderr, provider, api, saved)
+	}
+	if !agent.HandleHealthTo(cfg, client, stdout) {
 		return 1
 	}
 	return 0
 }
 
-// starterConfigCreated reports that a first run wrote a starter config which the user
-// must now fill in.
+// starterConfigCreated reports that a first run wrote a starter config, which the user has to
+// fill in before hmj can run.
 type starterConfigCreated struct{ path string }
 
 func (e *starterConfigCreated) Error() string {
@@ -258,6 +277,9 @@ func loadConfig(path string) (config.Config, error) {
 // ready to print: it names the config file or the missing default model.
 func loadApp(forced forcedFlags) (*app, error) {
 	configPath := config.DefaultConfigPath()
+	// os.Stat runs before the read, so an edit made after the read differs from this stamp and
+	// the next prompt reloads the file.
+	stamp, stampErr := os.Stat(configPath)
 	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return nil, err
@@ -287,14 +309,17 @@ func loadApp(forced forcedFlags) (*app, error) {
 		cfg:        cfg,
 		modelRef:   modelRef,
 		client:     client,
-		runner:     agent.NewRunner(client, cfg),
+		runner:     agent.NewRunner(client),
 		forced:     forced,
 		ctx:        ctx,
 		cancel:     cancel,
 		busy:       make(chan struct{}, 1),
 	}
-	// A turn saves as it goes; it holds the busy slot, so no shutdown saves at the same time.
+	// A turn saves as it goes. It occupies the busy slot, so no shutdown saves at the same time.
 	a.runner.Checkpoint = a.saveSession
+	if stampErr == nil {
+		a.markConfigLoaded(stamp)
+	}
 	return a, nil
 }
 
@@ -321,28 +346,29 @@ func warnConfigSecurity(path string, cfg config.Config) {
 	}
 }
 
-// applyDisplayConfig sets the accessibility and high-contrast modes from the config file.
-// Explicit flags always win; the modes are assigned unconditionally so a reload can also
-// switch them off when neither the flag nor the config asks for them.
+// applyDisplayConfig sets the accessibility, high-contrast and light-background modes from the
+// config file. A flag overrides the config. Each mode is assigned even when it is off, so a
+// reload can switch off a mode that neither a flag nor the config asks for.
 func applyDisplayConfig(forced forcedFlags, cfg config.Config) {
 	theme.SetAccessibility(forced.accessible || cfg.Accessibility)
 	theme.SetHighContrast(forced.highContrast || cfg.HighContrast)
+	theme.SetLightBackground(forced.lightBackground || cfg.LightBackground)
 }
 
-// stampConfigLoaded records the config file's current modification time and size.
-func (a *app) stampConfigLoaded() {
-	if fi, statErr := os.Stat(a.configPath); statErr == nil {
-		a.cfgModTime, a.cfgSize = fi.ModTime(), fi.Size()
-	}
+// markConfigLoaded records the modification time and size of the config file as loaded. fi must
+// describe the file as it was before it was read: an edit made after the read then differs from
+// the record, and the next reload reads the file again.
+func (a *app) markConfigLoaded(fi os.FileInfo) {
+	a.cfgModTime, a.cfgSize = fi.ModTime(), fi.Size()
 }
 
-// reloadConfig picks up edits to the config file. A missing or invalid file keeps
-// the current configuration.
+// reloadConfig applies an edit made to the config file while hmj runs. A missing or invalid file
+// keeps the current configuration.
 func (a *app) reloadConfig() {
-	// Cheap mtime/size guard: skip the full read+parse on every prompt
-	// when the file has not changed since the last successful load.
-	if fi, statErr := os.Stat(a.configPath); statErr == nil &&
-		fi.ModTime().Equal(a.cfgModTime) && fi.Size() == a.cfgSize {
+	// This runs before every prompt, so the file is read and parsed only when its modification
+	// time or size differs from the last successful load.
+	fi, statErr := os.Stat(a.configPath)
+	if statErr == nil && fi.ModTime().Equal(a.cfgModTime) && fi.Size() == a.cfgSize {
 		return
 	}
 	newCfg, err := config.ReloadConfig(a.configPath, a.cfg)
@@ -358,7 +384,10 @@ func (a *app) reloadConfig() {
 	if err := checkConfigSecurity(a.configPath, newCfg, a.forced.strict); err != nil {
 		logging.L().Warn("config reload rejected", "path", a.configPath, "error", err.Error())
 		fmt.Fprintf(os.Stderr, "%s %v\n", theme.Muted("[warning: config reload ignored:]"), err)
-		a.stampConfigLoaded() // report a rejected file once, not before every prompt
+		if statErr == nil {
+			// Recording the rejected file stops the warning from repeating before every prompt.
+			a.markConfigLoaded(fi)
+		}
 		return
 	}
 	a.cfg = newCfg
@@ -367,7 +396,9 @@ func (a *app) reloadConfig() {
 	if def, err := newCfg.DefaultModel(); err == nil {
 		a.modelRef = def
 	}
-	a.stampConfigLoaded()
+	if statErr == nil {
+		a.markConfigLoaded(fi)
+	}
 	logging.L().Info("config reloaded", "path", a.configPath)
 }
 
@@ -431,7 +462,9 @@ func exitOnSecondSignal(sigChan <-chan os.Signal, done <-chan struct{}) {
 // context can interrupt.
 func (a *app) shutdown(sig os.Signal) {
 	a.cancel()
-	a.exiting.Lock() // waits for a normal exit already under way; held until the process ends
+	// Lock waits for a normal exit that is already under way. It is never unlocked: the
+	// process ends while this exit has the lock.
+	a.exiting.Lock()
 	if a.waitForTurn(shutdownGrace) {
 		a.saveSession()
 	}
@@ -441,9 +474,10 @@ func (a *app) shutdown(sig os.Signal) {
 	os.Exit(signalExitCode(sig))
 }
 
-// waitForTurn waits up to grace for the busy slot, which a running turn holds. It reports whether the
-// slot was acquired; the caller then owns the conversation. When it is not, the turn may still be
-// appending to the conversation, so the caller must not save the session.
+// waitForTurn waits up to grace for the busy slot, which a running turn occupies. It reports
+// whether it took the slot. If it did, no turn is changing the conversation and the caller may
+// save it. If it did not, the turn may still be appending to the conversation, so the caller must
+// not save the session.
 func (a *app) waitForTurn(grace time.Duration) bool {
 	select {
 	case a.busy <- struct{}{}:
@@ -477,7 +511,7 @@ func (a *app) activateStartupConversation() *session.Conversation {
 
 // printWelcome prints the banner and, when the conversation has messages, a summary of it.
 func printWelcome(conv *session.Conversation) {
-	agent.PrintBanner()
+	agent.PrintBanner(os.Stdout)
 	if conv.UserMessageCount() > 0 {
 		count := conv.PromptCount()
 		msgStr := "messages"
@@ -501,9 +535,9 @@ func (a *app) repl(reader *bufio.Reader) {
 		conv := a.promptModel()
 
 		// A background job of this conversation that ends while the prompt is empty starts a
-		// turn, so the model picks the work back up.
+		// turn, so the model can continue the work.
 		stopWake := make(chan struct{})
-		input, action, err := terminal.ReadSeamlessInput(reader, tools.Jobs.Wake(conv.ScratchDir, stopWake))
+		input, action, err := terminal.ReadPromptInput(reader, tools.Jobs.Wake(conv.ScratchDir, stopWake))
 		close(stopWake)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -513,26 +547,23 @@ func (a *app) repl(reader *bufio.Reader) {
 		}
 		a.dispatch(input, action, conv, reader)
 		if a.ctx.Err() != nil {
-			// Shutdown is under way; leave the terminal to it instead of
-			// putting it back into raw mode for another prompt.
+			// Shutdown is under way and restores the terminal itself. Returning to the loop would
+			// put the terminal back into raw mode for another prompt.
 			select {}
 		}
 	}
 }
 
-// promptModel selects the active conversation for the next prompt, falling back to
-// the default model when its model is no longer configured, and prints the prompt, after a blank
-// line and a divider when a turn has run since the last one.
+// promptModel selects the active conversation for the next prompt, using the default model when
+// the config does not list the conversation's model. It prints the prompt, after a blank line and
+// a divider when a turn has run since the last one.
 func (a *app) promptModel() *session.Conversation {
 	if a.afterTurn {
 		a.afterTurn = false
 		fmt.Printf("\n%s\n", terminal.TurnDivider())
 	}
 	conv := a.sm.Active()
-	if _, err := a.cfg.Resolve(conv.Model); err != nil {
-		conv.Model = a.modelRef
-		a.sm.SetDefaultModel(conv.Model)
-	}
+	a.useConfiguredModel(conv)
 	modelLabel, effort := conv.Model.Provider+"/"+conv.Model.Model, ""
 	if p, m, err := a.cfg.ResolveModel(conv.Model); err == nil {
 		if m.Name != "" {
@@ -549,11 +580,23 @@ func (a *app) promptModel() *session.Conversation {
 	return conv
 }
 
+// useConfiguredModel switches conv, and the conversations started after it, to the default model
+// when the config does not list conv's own. It reports whether it did.
+func (a *app) useConfiguredModel(conv *session.Conversation) bool {
+	if _, err := a.cfg.Resolve(conv.Model); err == nil {
+		return false
+	}
+	conv.Model = a.modelRef
+	a.sm.SetDefaultModel(conv.Model)
+	return true
+}
+
 // dispatch runs one line of input: a shortcut or slash command, a local command,
 // or a prompt sent to the model.
 func (a *app) dispatch(input string, action terminal.ShortcutAction, conv *session.Conversation, reader *bufio.Reader) {
 	a.finishCompaction()
-	// A keyboard shortcut wins; otherwise a typed slash command maps onto the same action.
+	// A keyboard shortcut takes precedence. Without one, a typed slash command maps onto the same
+	// action.
 	if action == terminal.ActionNone {
 		action = slashCommandActions[strings.TrimSpace(input)]
 	}
@@ -575,9 +618,7 @@ func (a *app) dispatch(input string, action terminal.ShortcutAction, conv *sessi
 		agent.PrintShortcuts()
 	case "/health":
 		a.reloadConfig()
-		if err := agent.HandleHealth(a.cfg, a.client); err != nil {
-			reportError("/health", err)
-		}
+		agent.HandleHealth(a.cfg, a.client)
 	case "/jobs":
 		if err := agent.HandleJobs(reader, conv.ScratchDir); err != nil {
 			reportError("/jobs", err)
@@ -595,6 +636,12 @@ func (a *app) runTurn(conv *session.Conversation, input string) {
 	a.reloadConfig()
 	a.busy <- struct{}{}
 	defer func() { <-a.busy }()
+	setWindowTitle(true)
+	defer setWindowTitle(false)
+	// The config may have lost the model since the prompt showed it.
+	if old := conv.Model; a.useConfiguredModel(conv) {
+		fmt.Printf("\n%s\n", theme.Caution(fmt.Sprintf("[%s/%s is no longer in the config; using %s/%s]", old.Provider, old.Model, conv.Model.Provider, conv.Model.Model)))
+	}
 	err := a.runner.Run(a.ctx, conv, input)
 	if err != nil {
 		fmt.Fprintln(os.Stderr)
@@ -605,9 +652,19 @@ func (a *app) runTurn(conv *session.Conversation, input string) {
 	a.afterTurn = true
 }
 
+// setWindowTitle shows in the terminal's title whether a turn is running, with the name of the
+// directory hmj was started in, which tells one project's tab from another's.
+func setWindowTitle(working bool) {
+	name := ""
+	if dir, err := os.Getwd(); err == nil {
+		name = filepath.Base(dir)
+	}
+	terminal.SetWindowTitle(working, name)
+}
+
 // finishCompaction waits for the compaction started after the last turn, if any, and puts the
-// compacted conversation in place before anything else reads or changes it, holding the busy slot
-// so a shutdown does not save the conversation halfway.
+// compacted conversation in place before anything else reads or changes it. It occupies the busy
+// slot meanwhile, so a shutdown does not save a conversation that is half replaced.
 func (a *app) finishCompaction() {
 	if a.compaction == nil {
 		return
@@ -629,7 +686,7 @@ func (a *app) handleAction(action terminal.ShortcutAction, conv *session.Convers
 		syncPromptHistory(a.sm.Active())
 	case terminal.ActionResume:
 		a.reloadConfig()
-		if err := agent.HandleResume(a.cfg, a.sm, reader); err != nil {
+		if err := agent.HandleResume(a.sm, reader); err != nil {
 			reportError("/resume", err)
 		}
 		syncPromptHistory(a.sm.Active())
@@ -645,15 +702,18 @@ func (a *app) handleAction(action terminal.ShortcutAction, conv *session.Convers
 	}
 }
 
-// reportError prints the error of a failed command or request, naming what failed so
-// the message stands on its own, then a remediation hint in accessible mode. A provider's
-// error body and headers are in the message, so it cannot drive the terminal.
+// reportError prints the error of a failed command or request, naming what failed so the message
+// stands on its own, then a remediation hint in accessible mode. The message is sanitized because
+// it includes a provider's error body and headers, which could otherwise send control sequences
+// to the terminal.
 func reportError(what string, err error) {
 	fmt.Fprintf(os.Stderr, "%s %s\n", theme.Danger(what+" failed:"), theme.Sanitize(err.Error()))
 	agent.PrintHint(os.Stderr, err)
 }
 
-// syncPromptHistory loads the user's prompts from c into the editor's up-arrow history.
+// syncPromptHistory loads the prompts the user typed in c into the editor's up-arrow history.
+// The user messages hmj wrote for the model, and the job notices before a prompt, are left out:
+// the user never typed them and has no use for them at the prompt.
 func syncPromptHistory(c *session.Conversation) {
 	if c == nil {
 		terminal.SetPromptHistory(nil)
@@ -661,8 +721,11 @@ func syncPromptHistory(c *session.Conversation) {
 	}
 	var prompts []string
 	for _, m := range c.Messages {
-		if m.Role == "user" && m.Content != "" {
-			prompts = append(prompts, m.Content)
+		if m.Role != "user" {
+			continue
+		}
+		if input := session.TypedInput(m.Content); input != "" {
+			prompts = append(prompts, input)
 		}
 	}
 	terminal.SetPromptHistory(prompts)

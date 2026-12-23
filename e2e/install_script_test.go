@@ -13,11 +13,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 // fakeRelease serves a repository with releases v1.0.0 (the latest) and v0.9.0, laid out as
-// release.yml publishes them, each holding a stand-in hmj that prints its version. corrupt
+// release.yml publishes them, each with a stand-in hmj that prints its version. corrupt
 // replaces v1.0.0's tarball after its sum is taken.
 func fakeRelease(t *testing.T, corrupt bool) *httptest.Server {
 	t.Helper()
@@ -59,6 +60,38 @@ func runInstall(t *testing.T, server *httptest.Server, dir string, env ...string
 	cmd.Env = append(os.Environ(), append([]string{"HMJ_REPO_URL=" + server.URL, "HMJ_INSTALL_DIR=" + dir}, env...)...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// TestInstallScriptCutShortDoesNothing checks install.sh as "curl | sh" delivers it when the
+// download breaks off: whichever line the text ends after, sh contacts no server and installs
+// nothing.
+func TestInstallScriptCutShortDoesNothing(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("install.sh needs sh")
+	}
+	script, err := os.ReadFile("../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	dir := filepath.Join(t.TempDir(), "bin")
+
+	lines := strings.SplitAfter(string(script), "\n")
+	for end := 1; end < len(lines)-1; end++ { // every prefix of whole lines but the full script
+		cmd := exec.Command("sh")
+		cmd.Stdin = strings.NewReader(strings.Join(lines[:end], ""))
+		cmd.Env = append(os.Environ(), "HMJ_REPO_URL="+server.URL, "HMJ_INSTALL_DIR="+dir)
+		out, _ := cmd.CombinedOutput()
+		if _, err := os.Stat(dir); err == nil || requests.Load() != 0 {
+			t.Fatalf("cut after line %d (%q), the script sent %d requests and the install directory exists: %v\noutput: %s",
+				end, strings.TrimSpace(lines[end-1]), requests.Load(), err == nil, out)
+		}
+	}
 }
 
 // TestInstallScript checks that install.sh installs the latest release, leaves it alone when it

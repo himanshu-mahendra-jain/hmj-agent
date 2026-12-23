@@ -3,10 +3,15 @@ package tools
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // skipIfRoot skips tests that rely on file permissions, which root ignores.
@@ -138,6 +143,48 @@ func TestReadFileEdgeCases(t *testing.T) {
 	}
 }
 
+// TestReadFileKernelGeneratedFiles checks the files that report a size of 0 whatever they
+// contain: text under /proc is read like any text file, a binary one is described, and a named
+// pipe, which reports 0 too and would block a reader, comes back at once without being opened.
+func TestReadFileKernelGeneratedFiles(t *testing.T) {
+	read := func(args map[string]any) (string, error) {
+		return (&ReadFileTool{}).Execute(context.Background(), mustJSON(t, args))
+	}
+	if out, err := read(map[string]any{"path": "/proc/version"}); err != nil || !strings.HasPrefix(out, "   1 | Linux version ") {
+		t.Errorf("/proc/version = %q, %v; want its numbered text", out, err)
+	}
+	out, err := read(map[string]any{"path": "/proc/self/status", "offset": 2, "limit": 1})
+	if err != nil || !strings.HasPrefix(out, "--- /proc/self/status (lines 2-2 of ") || !strings.Contains(out, "\n   2 | Umask:") {
+		t.Errorf("/proc/self/status line 2 = %q, %v; want a header and the Umask line", out, err)
+	}
+	// The arguments in cmdline end in NUL bytes.
+	if out, err := read(map[string]any{"path": "/proc/self/cmdline"}); err != nil || !strings.Contains(out, "is not a text file: binary file") {
+		t.Errorf("/proc/self/cmdline = %q, %v; want it described as binary", out, err)
+	}
+	// pagemap is far over the size cap and contains no text.
+	if out, err := read(map[string]any{"path": "/proc/self/pagemap"}); err == nil && !strings.Contains(out, "is not a text file") {
+		t.Errorf("/proc/self/pagemap = %q; want an error or a description", out)
+	}
+
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		out, err := read(map[string]any{"path": pipe})
+		done <- fmt.Sprintf("%q, %v", out, err)
+	}()
+	select {
+	case got := <-done:
+		if got != `"[empty file]", <nil>` {
+			t.Errorf("named pipe = %s; want [empty file]", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("read_file of a named pipe with no writer did not return")
+	}
+}
+
 // read_file passes on the permission error of a file it may not open.
 func TestReadFileUnreadable(t *testing.T) {
 	skipIfRoot(t)
@@ -174,9 +221,13 @@ func TestReadFileCutLineOffersContinuation(t *testing.T) {
 }
 
 // write_file reports where it could not write: a parent that is a file, or a target that
-// is a directory.
+// is not a regular file.
 func TestWriteFileFailures(t *testing.T) {
 	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe")
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	blocker := filepath.Join(dir, "file")
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -185,7 +236,8 @@ func TestWriteFileFailures(t *testing.T) {
 		name, path, wantErr string
 	}{
 		{"parent is a file", filepath.Join(blocker, "child.txt"), "failed to create directory"},
-		{"target is a directory", dir, "failed to write"},
+		{"target is a directory", dir, "not a regular file"},
+		{"target is a pipe nothing reads", pipe, "not a regular file"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,6 +246,73 @@ func TestWriteFileFailures(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A call that leaves out the new text, or sends null for it, is refused before anything is changed.
+// Only an explicit "" empties the file or deletes the text.
+func TestEmptyTextMustBeExplicit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.txt")
+	tests := []struct {
+		tool    Tool
+		args    string // after the path
+		wantErr string
+		want    string // the file afterwards
+	}{
+		{&WriteFileTool{}, ``, "content is required", "one two"},
+		{&WriteFileTool{}, `,"content":null`, "content is required", "one two"},
+		{&WriteFileTool{}, `,"content":""`, "", ""},
+		{&EditFileTool{}, `,"old_string":"one "`, "new_string is required", "one two"},
+		{&EditFileTool{}, `,"old_string":"one ","new_string":null`, "new_string is required", "one two"},
+		{&EditFileTool{}, `,"old_string":"one ","new_string":""`, "", "two"},
+		{&EditFileTool{}, `,"edits":[{"old_string":"one","new_string":"1"},{"old_string":" two"}]`, "edit 2 of 2: new_string is required", "one two"},
+		{&EditFileTool{}, `,"edits":[{"old_string":"one","new_string":"1"},{"old_string":" two","new_string":""}]`, "", "1"},
+		{&EditFileTool{}, `,"old_string":"","new_string":"","edits":[{"old_string":"one ","new_string":""}]`, "", "two"},
+	}
+	for _, tc := range tests {
+		if err := os.WriteFile(path, []byte("one two"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := tc.tool.Execute(context.Background(), `{"path":"`+path+`"`+tc.args+`}`)
+		if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s %s: err = %v, want %q", tc.tool.Name(), tc.args, err, tc.wantErr)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != tc.want {
+			t.Errorf("%s %s: the file has %q, %v; want %q", tc.tool.Name(), tc.args, data, err, tc.want)
+		}
+	}
+}
+
+// A halted call changes nothing, creates no directory and saves no backup.
+func TestHaltedChangesAreNotMade(t *testing.T) {
+	dir, store := t.TempDir(), t.TempDir()
+	useBackupDir(t, store)
+	path := filepath.Join(dir, "f.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, halt := context.WithCancel(context.Background())
+	halt()
+	for _, call := range []struct {
+		tool Tool
+		args map[string]any
+	}{
+		{&WriteFileTool{}, map[string]any{"path": path, "content": "new"}},
+		{&WriteFileTool{}, map[string]any{"path": filepath.Join(dir, "sub", "f.txt"), "content": "new"}},
+		{&EditFileTool{}, map[string]any{"path": path, "old_string": "old", "new_string": "new"}},
+	} {
+		if _, err := call.tool.Execute(ctx, mustJSON(t, call.args)); !errors.Is(err, context.Canceled) {
+			t.Errorf("%s %v: err = %v, want context.Canceled", call.tool.Name(), call.args, err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+		t.Errorf("the file has %q, %v; want it unchanged", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub")); !os.IsNotExist(err) {
+		t.Errorf("a halted write created a directory: %v", err)
+	}
+	if got := backups(t, store); len(got) != 0 {
+		t.Errorf("a halted change left backups: %v", got)
 	}
 }
 
@@ -206,6 +325,10 @@ func TestEditFileOutcomes(t *testing.T) {
 	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	pipe := filepath.Join(dir, "pipe")
+	if err := unix.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name     string
 		args     map[string]any
@@ -214,6 +337,7 @@ func TestEditFileOutcomes(t *testing.T) {
 	}{
 		{"identical strings", map[string]any{"path": file, "old_string": "main", "new_string": "main"}, "no changes: old_string and new_string are identical", nil},
 		{"directory", map[string]any{"path": dir, "old_string": "a", "new_string": "b"}, "", []string{"is a directory"}},
+		{"named pipe", map[string]any{"path": pipe, "old_string": "a", "new_string": "b"}, "", []string{"is not a regular file"}},
 		{"missing file", map[string]any{"path": filepath.Join(dir, "nope.go"), "old_string": "a", "new_string": "b"}, "", []string{"no such file"}},
 		{"more lines than the file", map[string]any{"path": file, "old_string": "a\nb\nc\nd\ne\nf", "new_string": "x"}, "", []string{"old_string not found in", "a.go"}},
 		{"whitespace collapsed across lines", map[string]any{"path": file, "old_string": "func main() { println(\"hi\")", "new_string": "x"}, "", []string{"near match exists with different whitespace", "smaller 3-5 line unique anchor"}},
@@ -267,8 +391,8 @@ func TestEditFilePermissionErrors(t *testing.T) {
 	}
 }
 
-// When the backup directory cannot be created or written, the edit still happens and
-// the result carries a warning.
+// When the backup directory cannot be created or written, the edit still happens and the
+// result has a warning.
 func TestBackupDirectoryFailuresWarn(t *testing.T) {
 	skipIfRoot(t)
 	root := t.TempDir()

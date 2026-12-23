@@ -12,10 +12,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Semantic prompt marks (OSC 133). Terminals with shell integration, such as kitty, Ghostty,
-// WezTerm and iTerm2, use them to find the prompt: clicking inside it can move the cursor
-// (the terminal sends arrow keys), and prompts and replies can be jumped between or selected.
-// Other terminals ignore them.
+// These are the semantic prompt marks (OSC 133). Terminals with shell integration, such as
+// kitty, Ghostty, WezTerm and iTerm2, use them to find the prompt: clicking inside it can
+// move the cursor (the terminal sends arrow keys), and prompts and replies can be jumped
+// between or selected. Other terminals ignore them.
 const (
 	markPromptStart    = "\x1b]133;A\x07"
 	markSecondaryStart = "\x1b]133;A;k=s\x07" // a continuation line of a multi-line prompt
@@ -69,9 +69,9 @@ func rowWidth() int {
 	return max(getTerminalWidth()-1, 1)
 }
 
-// clipEnd shortens plain text s to at most width columns, ending it with "…" when cut.
-// Rows that are redrawn in place must not wrap, or moving the cursor up by the row count
-// lands short and leaves a stale copy of the top rows on screen.
+// clipEnd shortens plain text s to at most width columns, ending it with "…" when cut. Rows
+// that are redrawn in place must not wrap: the redraw moves the cursor up by the row count,
+// which is too small for a wrapped row, and a stale copy of the top rows stays on screen.
 func clipEnd(s string, width int) string {
 	if VisibleWidth(s) <= width {
 		return s
@@ -93,7 +93,8 @@ func clipEnd(s string, width int) string {
 	return sb.String()
 }
 
-// clipStart is clipEnd keeping the end of s, for text being typed where the cursor sits.
+// clipStart is clipEnd keeping the end of s, for text being typed, where the cursor is at the
+// end.
 func clipStart(s string, width int) string {
 	if VisibleWidth(s) <= width {
 		return s
@@ -220,9 +221,9 @@ type VisualLayoutInfo struct {
 // wrapPromptLine lays out one prompt line, prefix first, the way a terminal wraps it at width
 // columns: a double-width character (CJK, most emoji) takes two columns and moves to the next
 // row whole when only one column is left. It returns the number of rows the line takes and
-// the row and column of the cursor when it sits before rune cursor (or at the end of the
-// line). A cursor right after a full last row reports column width, as the terminal keeps it
-// on that row until the next character.
+// the row and column of the cursor when it is before rune cursor (or at the end of the line).
+// A cursor right after a full last row reports column width, as the terminal keeps it on that
+// row until the next character.
 func wrapPromptLine(prefix string, line []rune, cursor, width int) (rows, cursorRow, cursorCol int) {
 	col := VisibleWidth(prefix)
 	for i, r := range line {
@@ -308,7 +309,9 @@ func (e *PromptEditor) Render() {
 			}
 			frame.WriteString(prefix + promptDisplayLine(l))
 			if i < len(vl.Lines)-1 {
-				frame.WriteString("\r\n") // \r\n ensures col 0 on next line in raw mode
+				// Raw mode does not add a carriage return to a line feed, so \r\n is written
+				// to start the next line at column 0.
+				frame.WriteString("\r\n")
 			}
 		}
 
@@ -332,8 +335,8 @@ func (e *PromptEditor) Render() {
 }
 
 // promptDisplayLine is a prompt line as Render draws it: a Tab (or any other control
-// character) is drawn as one space. Written as is, a Tab would jump to the next tab stop,
-// a distance that depends on the column, and the cursor would land inside the gap.
+// character) is drawn as one space. Written as is, a Tab would jump to the next tab stop, a
+// distance that depends on the column, and the cursor would be drawn inside the gap.
 func promptDisplayLine(l string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 {
@@ -446,7 +449,7 @@ func (e *PromptEditor) MoveUp() {
 		return
 	}
 
-	// At top line: cycle backward through prompt history
+	// On the top line, Up recalls the previous prompt from the history.
 	history := GetPromptHistory()
 	if len(history) == 0 {
 		return
@@ -482,7 +485,7 @@ func (e *PromptEditor) MoveDown() {
 		return
 	}
 
-	// At bottom line: cycle forward through prompt history
+	// On the bottom line, Down recalls the next prompt from the history.
 	if e.historyIndex <= 0 {
 		return
 	}
@@ -523,7 +526,7 @@ func (e *PromptEditor) MoveEnd() {
 	e.Render()
 }
 
-// lineStart returns the index of the first rune of the line holding the cursor.
+// lineStart returns the index of the first rune of the line the cursor is on.
 func (e *PromptEditor) lineStart() int {
 	i := e.cursor
 	for i > 0 && e.runes[i-1] != '\n' {
@@ -532,7 +535,7 @@ func (e *PromptEditor) lineStart() int {
 	return i
 }
 
-// lineEnd returns the index just past the last rune of the line holding the cursor.
+// lineEnd returns the index just past the last rune of the line the cursor is on.
 func (e *PromptEditor) lineEnd() int {
 	i := e.cursor
 	for i < len(e.runes) && e.runes[i] != '\n' {

@@ -17,20 +17,18 @@ func TestSessionPersistence(t *testing.T) {
 
 	modelRef := config.ModelRef{Provider: "dummy", Model: "model-a"}
 
-	// 1. Initial load with no file
+	// A first load, with no file, starts a conversation named default.
 	sm := LoadSessionManager(sessionFile, modelRef)
 	if sm.Active().Name != "default" {
 		t.Fatalf("expected default conversation, got %s", sm.Active().Name)
 	}
 
-	// Add messages to default
 	sm.Active().Messages = append(sm.Active().Messages,
 		chat.Message{Role: "user", Content: "hello"},
 		chat.Message{Role: "assistant", Content: "world"},
 	)
 
-	// Create a second conversation
-	c2 := sm.New("project-x")
+	c2 := newConversation(t, sm, "project-x")
 	c2.Messages = append(c2.Messages,
 		chat.Message{Role: "user", Content: "what is project x?"},
 	)
@@ -40,7 +38,7 @@ func TestSessionPersistence(t *testing.T) {
 	}
 	closeManager(t, sm) // as hmj exits
 
-	// 2. Reload sessions - should automatically resume project-x (last active)
+	// A reload opens project-x, the conversation that was active last.
 	sm2 := LoadSessionManager(sessionFile, modelRef)
 	if sm2.Active().ID != c2.ID || sm2.Active().Name != "project-x" {
 		t.Fatalf("expected resumed active conversation to be project-x, got %s (id: %s)",
@@ -53,8 +51,8 @@ func TestSessionPersistence(t *testing.T) {
 		t.Fatalf("expected 2 conversations, got %d", len(sm2.List()))
 	}
 
-	// 3. Switch to default, save, reload -> default should now be resumed
-	if _, err := sm2.Resume("default"); err != nil {
+	// After a switch to default and a save, a reload opens default.
+	if _, err := sm2.Resume("1"); err != nil {
 		t.Fatalf("failed to resume default: %v", err)
 	}
 	if err := sm2.Save(); err != nil {
@@ -70,8 +68,8 @@ func TestSessionPersistence(t *testing.T) {
 		t.Fatalf("expected 1 user message in default, got %d", sm3.Active().UserMessageCount())
 	}
 
-	// 4. Test counter continuity
-	c3 := sm3.New("project-y")
+	// A new conversation gets the ID after the highest one handed out.
+	c3 := newConversation(t, sm3, "project-y")
 	if c3.ID != "3" {
 		t.Fatalf("expected new conversation id to be 3, got %s", c3.ID)
 	}
@@ -111,9 +109,42 @@ func TestSessionSaveIsCompactAndRoundTrips(t *testing.T) {
 	}
 }
 
+// A tool result's failure mark is saved with the conversation, since the text of a result
+// cannot tell a failure from output that begins with "error:". A result that did not fail is
+// written without the mark.
+func TestSessionSaveKeepsToolFailureMark(t *testing.T) {
+	path := t.TempDir()
+	sm := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"})
+	conv := sm.Active()
+	conv.Messages = append(conv.Messages,
+		chat.Message{Role: "user", Content: "build"},
+		chat.Message{Role: "tool", ToolCallID: "c1", Content: "error: no such file", IsError: true},
+		chat.Message{Role: "tool", ToolCallID: "c2", Content: "error: linker failed\nexit status 1"},
+	)
+	if err := sm.Save(); err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	closeManager(t, sm)
+	data, err := os.ReadFile(filepath.Join(path, "conversations", conv.ID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), "is_error"); n != 1 {
+		t.Errorf("the saved file names is_error %d times, want once, for the failure: %s", n, data)
+	}
+
+	convs := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"}).List()
+	if len(convs) != 1 || len(convs[0].Messages) != 4 { // system + 3 appended
+		t.Fatalf("round-trip failed: %+v", convs)
+	}
+	if got := convs[0].Messages; !got[2].IsError || got[3].IsError {
+		t.Errorf("failure marks read back as %v, %v; want true, false", got[2].IsError, got[3].IsError)
+	}
+}
+
 func TestSessionRenameDeletePaths(t *testing.T) {
 	sm := LoadSessionManager("", config.ModelRef{Provider: "p", Model: "m"})
-	conv := sm.New("orig")
+	conv := newConversation(t, sm, "orig")
 
 	if err := sm.Rename(conv.ID, "renamed"); err != nil {
 		t.Errorf("rename failed: %v", err)
@@ -138,7 +169,7 @@ func TestSessionCounterPersistsAcrossLoads(t *testing.T) {
 
 	sm := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"})
 	for range 3 {
-		sm.New("conv")
+		newConversation(t, sm, "conv")
 	}
 	if err := sm.Save(); err != nil {
 		t.Fatal(err)
@@ -146,7 +177,7 @@ func TestSessionCounterPersistsAcrossLoads(t *testing.T) {
 	closeManager(t, sm)
 
 	sm2 := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"})
-	conv := sm2.New("another")
+	conv := newConversation(t, sm2, "another")
 	if conv.ID == "1" || conv.ID == "2" || conv.ID == "3" {
 		t.Errorf("counter did not persist across loads; new conversation got duplicate id %q", conv.ID)
 	}
@@ -187,39 +218,14 @@ func TestAgentsRulesPriorityOverReadme(t *testing.T) {
 	}
 }
 
-func TestLoadSystemPromptCapsAt160Lines(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	var b strings.Builder
-	for i := 1; i <= 250; i++ {
-		b.WriteString("line ")
-		b.WriteString(string(rune('0' + (i % 10))))
-		b.WriteString("\n")
-	}
-	lines := strings.Split(b.String(), "\n")
-	lines[159] = "UNIQUE_LINE_160"
-	lines[160] = "UNIQUE_LINE_161"
-	if err := os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte(strings.Join(lines, "\n")), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	prompt := LoadSystemPrompt(tmpDir)
-	if !strings.Contains(prompt, "UNIQUE_LINE_160") {
-		t.Errorf("expected prompt to contain line 160")
-	}
-	if strings.Contains(prompt, "UNIQUE_LINE_161") {
-		t.Errorf("expected prompt NOT to contain line 161 (capped at 160 lines)")
-	}
-	if !strings.Contains(DefaultSystemPrompt, "160 lines") {
-		t.Errorf("expected DefaultSystemPrompt to mention 160 lines rule")
-	}
+func TestDefaultSystemPromptAsksForDescriptiveFileNames(t *testing.T) {
 	if !strings.Contains(DefaultSystemPrompt, "descriptive name that states its purpose") {
 		t.Errorf("expected DefaultSystemPrompt to mention the descriptive file name rule")
 	}
 }
 
 // TestLoadSessionManagerRecoversInvalidActiveID checks that a last-active ID naming no
-// conversation opens the most recently changed one instead.
+// conversation opens the conversation changed last instead.
 func TestLoadSessionManagerRecoversInvalidActiveID(t *testing.T) {
 	dir := writeSessionDir(t, `{"activeId":"ghost","defaultModel":{"provider":"p","model":"m"}}`, map[string]string{
 		"1": `{"id":"1","name":"one","model":{"provider":"p","model":"m"},"updatedAt":"2026-01-02T00:00:00Z"}`,
@@ -241,7 +247,7 @@ func TestConversationNotFoundErrors(t *testing.T) {
 		err  error
 		want string
 	}{
-		"resume": {resumeErr, `conversation "ghost" not found`},
+		"resume": {resumeErr, "conversation ghost not found"},
 		"delete": {sm.Delete("ghost"), "conversation ghost not found"},
 		"rename": {sm.Rename("ghost", "x"), "conversation ghost not found"},
 	}
@@ -269,7 +275,7 @@ func TestSaveKeepsToolOutput(t *testing.T) {
 	}
 	inactive := sm.Active()
 	fill(inactive)
-	active := sm.New("current")
+	active := newConversation(t, sm, "current")
 	fill(active)
 
 	if err := sm.Save(); err != nil {
@@ -322,10 +328,27 @@ func TestAutoTitledFollowsNameSource(t *testing.T) {
 	if conv.Name != "My name" || conv.AutoTitled {
 		t.Errorf("MaybeAutoTitle replaced a user name: Name=%q AutoTitled=%v", conv.Name, conv.AutoTitled)
 	}
+
+	// Only "conversation-<id>" is a default name; the user may start a name the same way.
+	if err := sm.Rename(conv.ID, "conversation-notes"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	conv.MaybeAutoTitle("another prompt")
+	if conv.Name != "conversation-notes" || conv.AutoTitled {
+		t.Errorf("MaybeAutoTitle replaced a user name: Name=%q AutoTitled=%v", conv.Name, conv.AutoTitled)
+	}
+	fresh := newConversation(t, sm, "")
+	if fresh.Name != "conversation-"+fresh.ID {
+		t.Fatalf("a conversation created without a name is called %q", fresh.Name)
+	}
+	fresh.MaybeAutoTitle("fix the login redirect bug")
+	if !fresh.AutoTitled || fresh.Name != GenerateConversationTitle("fix the login redirect bug") {
+		t.Errorf("MaybeAutoTitle left the default name: Name=%q AutoTitled=%v", fresh.Name, fresh.AutoTitled)
+	}
 }
 
-// TestSessionKeepsToolResultImages checks that a tool result's picture references survive a
-// save and a load, and that the file holds the reference, not the picture.
+// TestSessionKeepsToolResultImages checks that a tool result's picture references survive a save
+// and a load, and that the file contains the reference, not the picture.
 func TestSessionKeepsToolResultImages(t *testing.T) {
 	path := t.TempDir()
 	sm := LoadSessionManager(path, config.ModelRef{Provider: "p", Model: "m"})
@@ -352,4 +375,14 @@ func closeManager(t *testing.T, sm *SessionManager) {
 	if err := sm.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// newConversation starts a conversation with sm.New, which must succeed, and returns it.
+func newConversation(t testing.TB, sm *SessionManager, name string) *Conversation {
+	t.Helper()
+	conv, err := sm.New(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
 }

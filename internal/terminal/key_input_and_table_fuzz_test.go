@@ -14,11 +14,11 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-// FuzzSeamlessInputKeys types arbitrary bytes, escape sequences and bracketed pastes
+// FuzzPromptInputKeys types arbitrary bytes, escape sequences and bracketed pastes
 // included, into the raw-mode prompt and closes the terminal. Whatever the keys, reading
 // must end without panicking, and the text it returns must be clean: no escape sequence or
 // other control character beyond newlines and Tabs, and valid UTF-8.
-func FuzzSeamlessInputKeys(f *testing.F) {
+func FuzzPromptInputKeys(f *testing.F) {
 	for _, seed := range []string{
 		"hello\r",
 		"abc\x1b[D\x1b[DX\r",
@@ -50,7 +50,7 @@ func FuzzSeamlessInputKeys(f *testing.F) {
 		}
 		done := make(chan result, 1)
 		go func() {
-			text, _, err := ReadSeamlessInput(bufio.NewReader(slave), nil)
+			text, _, err := ReadPromptInput(bufio.NewReader(slave), nil)
 			done <- result{text, err}
 		}()
 		waitUntilRaw(t, slave) // keys typed before raw mode would be line-edited by the terminal

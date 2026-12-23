@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeClipboardTools installs shell scripts named after the given utilities in a fresh
@@ -23,6 +24,7 @@ func fakeClipboardTools(t *testing.T, exitCode string, names ...string) string {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", ":0")
 	return dir
 }
 
@@ -87,6 +89,38 @@ func TestCopyToClipboardNativeUtilities(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCopyToClipboardWithoutADisplay checks that the X11 utilities are not started when there is
+// no display to copy to, and that the error says so.
+func TestCopyToClipboardWithoutADisplay(t *testing.T) {
+	dir := fakeClipboardTools(t, "0", "xclip", "xsel")
+	t.Setenv("DISPLAY", "")
+	newMenuEnv(t)
+	err := CopyToClipboard("x")
+	if err == nil || !strings.Contains(err.Error(), "no desktop to copy to") {
+		t.Errorf("err = %v, want it to say there is no desktop", err)
+	}
+	if got := readFile(t, filepath.Join(dir, "xclip.stdin")); got != "<missing>" {
+		t.Errorf("xclip ran without a display and received %q", got)
+	}
+}
+
+// TestCopyToClipboardStopsAHungUtility checks that a clipboard command that never ends is
+// stopped, so /history does not hang with it.
+func TestCopyToClipboardStopsAHungUtility(t *testing.T) {
+	dir := fakeClipboardTools(t, "0")
+	if err := os.WriteFile(filepath.Join(dir, "xclip"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := clipboardCommandTimeout
+	clipboardCommandTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { clipboardCommandTimeout = saved })
+	newMenuEnv(t)
+	err := CopyToClipboard("x")
+	if err == nil || !strings.Contains(err.Error(), "xclip did not finish within 100ms") {
+		t.Errorf("err = %v, want it to say xclip did not finish", err)
 	}
 }
 

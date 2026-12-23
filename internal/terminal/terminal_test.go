@@ -8,8 +8,8 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-// The slash palette lists exactly the supported commands. /compact was removed: compaction
-// runs automatically between turns.
+// The slash palette lists exactly the supported commands. There is no /compact, because
+// compaction runs automatically between turns.
 func TestDefaultSlashCommands(t *testing.T) {
 	var ids []string
 	for _, cmd := range DefaultSlashCommands() {
@@ -24,8 +24,8 @@ func TestDefaultSlashCommands(t *testing.T) {
 	}
 }
 
-func TestComprehensiveTerminalComponents(t *testing.T) {
-	// 1. Table rendering standard vs accessibility mode
+func TestTablePromptEditorHistoryAndDragPath(t *testing.T) {
+	// The table is rendered in the standard mode and in accessibility mode.
 	lines := []string{
 		"| Name | Age | Role |",
 		"| :--- | :--: | ---: |",
@@ -50,7 +50,6 @@ func TestComprehensiveTerminalComponents(t *testing.T) {
 		t.Fatalf("expected ASCII borders in accessible table, got:\n%s", accessibleRendered)
 	}
 
-	// 2. PromptEditor operations
 	pe := NewPromptEditor("init")
 	pe.SetWidth(80)
 	if pe.Text() != "init" {
@@ -71,7 +70,6 @@ func TestComprehensiveTerminalComponents(t *testing.T) {
 		t.Fatal("expected layout lines")
 	}
 
-	// 3. Prompt history
 	SetPromptHistory([]string{"h1", "h2"})
 	AddPromptHistory("h3")
 	history := GetPromptHistory()
@@ -79,13 +77,11 @@ func TestComprehensiveTerminalComponents(t *testing.T) {
 		t.Fatalf("expected 3 items in history, got %d", len(history))
 	}
 
-	// 4. Input cleaning
 	clean := CleanInput("hello\r\n\tworld\x00")
 	if !strings.Contains(clean, "hello") {
 		t.Fatalf("unexpected clean input: %s", clean)
 	}
 
-	// 5. UnquoteDragPath
 	testCases := []struct {
 		input    string
 		expected string
@@ -166,12 +162,12 @@ func TestCleanInput(t *testing.T) {
 	}
 }
 
-func TestReadSeamlessInputMultiLinePaste(t *testing.T) {
+func TestReadPromptInputMultiLinePaste(t *testing.T) {
 	paste := `create a scratch file called scratch.txt containing "apple banana orange", then edit it to replace "banana" with
   "mango"`
 
 	reader := bufio.NewReader(strings.NewReader(paste + "\n"))
-	res, _, err := ReadSeamlessInput(reader, nil)
+	res, _, err := ReadPromptInput(reader, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -199,7 +195,7 @@ func TestKeyboardShortcuts(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := bufio.NewReader(strings.NewReader(tc.input))
-			_, action, err := ReadSeamlessInput(reader, nil)
+			_, action, err := ReadPromptInput(reader, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -211,7 +207,7 @@ func TestKeyboardShortcuts(t *testing.T) {
 }
 
 func TestInteractiveSelect(t *testing.T) {
-	// Empty items
+	// A menu without items returns nothing.
 	item, ok, err := InteractiveSelect("select", nil, 0, nil, nil)
 	if err != nil || ok || item.ID != "" {
 		t.Fatalf("expected empty SelectItem for empty items, got (%+v, %v, %v)", item, ok, err)
@@ -237,7 +233,7 @@ func TestInteractiveSelect(t *testing.T) {
 		t.Fatalf("expected item ID 3 for gamma, got (%+v, %v, %v)", item, ok, err)
 	}
 
-	// Cancellation via empty Enter
+	// An empty line cancels the menu.
 	reader = bufio.NewReader(strings.NewReader("\n"))
 	item, ok, err = InteractiveSelect("models", items, 0, reader, nil)
 	if err != nil || ok || item.ID != "" {
@@ -274,7 +270,6 @@ func TestPromptEditorNavigationAndClear(t *testing.T) {
 		t.Fatalf("expected cursor on line 2 (0-indexed), got %d", curLine)
 	}
 
-	// Move Up twice -> should land on Line 1 (curLine = 0)
 	ed.MoveUp()
 	_, curLine, _ = ed.Layout()
 	if curLine != 1 {
@@ -287,53 +282,43 @@ func TestPromptEditorNavigationAndClear(t *testing.T) {
 		t.Fatalf("expected cursor on line 0 after second MoveUp, got %d", curLine)
 	}
 
-	// Move Down once -> should land on Line 2 (curLine = 1)
 	ed.MoveDown()
 	_, curLine, _ = ed.Layout()
 	if curLine != 1 {
 		t.Fatalf("expected cursor on line 1 after MoveDown, got %d", curLine)
 	}
 
-	// MoveHome -> should land at start of Line 2
 	ed.MoveHome()
 	_, curLine, curCol := ed.Layout()
 	if curLine != 1 || curCol != 0 {
 		t.Fatalf("expected cursor at line 1 col 0, got line %d col %d", curLine, curCol)
 	}
 
-	// Insert in middle
 	ed.Insert('X')
 	if !strings.Contains(ed.Text(), "\nXLine 2:") {
 		t.Fatalf("expected inserted X, got %q", ed.Text())
 	}
 
-	// Clear() should wipe all text
 	ed.Clear()
 	if ed.Text() != "" {
 		t.Fatalf("expected empty after Clear, got %q", ed.Text())
 	}
 
-	// renderedLines must be 0 after Clear
 	lines2, curLine2, _ := ed.Layout()
 	if len(lines2) != 1 || curLine2 != 0 {
 		t.Fatalf("expected 1 line at cursor 0 after Clear, got %d lines curLine %d", len(lines2), curLine2)
 	}
 }
 
-// TestPromptEditorClearMultiLine verifies that:
-// 1. After inserting multi-line text, renderedLines equals len(lines)-1
-// 2. After navigating away from the last line, renderedLines still tracks total
-// 3. Clear() resets all state (runes, cursor, renderedLine, renderedLines)
-// This is a regression test for the bug where Clear()/Esc only erased one
-// line when the cursor was on line 0 of a multi-line paste.
+// TestPromptEditorClearMultiLine checks that Clear resets the whole editor (runes, cursor,
+// renderedLine, renderedLines) wherever the cursor is. A Clear with the cursor on the first line
+// of a multi-line paste must erase every line, not only that one.
 func TestPromptEditorClearMultiLine(t *testing.T) {
 	ed := NewPromptEditor("")
 
-	// Insert 4 lines
 	fourLines := "alpha\nbeta\ngamma\ndelta"
 	ed.InsertRunes([]rune(fourLines))
 
-	// Verify layout: 4 lines, cursor on last line (line 3)
 	lines, curLine, _ := ed.Layout()
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d", len(lines))
@@ -342,8 +327,7 @@ func TestPromptEditorClearMultiLine(t *testing.T) {
 		t.Fatalf("expected cursor on line 3 after insert, got %d", curLine)
 	}
 
-	// RenderedLines (via Layout) should reflect total — 4 lines means index 3
-	// Move cursor to line 0 (simulate user pressing Up arrow 3 times)
+	// Three presses of the Up arrow move the cursor to the first line.
 	ed.MoveUp()
 	ed.MoveUp()
 	ed.MoveUp()
@@ -352,12 +336,12 @@ func TestPromptEditorClearMultiLine(t *testing.T) {
 		t.Fatalf("expected cursor on line 0 after MoveUp x3, got %d", curLine)
 	}
 
-	// Text must still be intact — all 4 lines present
+	// Moving the cursor must not change the text.
 	if ed.Text() != fourLines {
 		t.Fatalf("text changed after navigation: %q", ed.Text())
 	}
 
-	// Clear() must wipe everything regardless of cursor position
+	// Clear must remove everything wherever the cursor is.
 	ed.Clear()
 	if ed.Text() != "" {
 		t.Fatalf("expected empty text after Clear, got %q", ed.Text())
@@ -366,7 +350,6 @@ func TestPromptEditorClearMultiLine(t *testing.T) {
 		t.Fatalf("expected cursor 0 after Clear, got %d", ed.Cursor())
 	}
 
-	// After Clear, layout must be 1 line at position 0
 	lines, curLine, _ = ed.Layout()
 	if len(lines) != 1 {
 		t.Fatalf("expected 1 line after Clear, got %d", len(lines))
@@ -375,26 +358,23 @@ func TestPromptEditorClearMultiLine(t *testing.T) {
 		t.Fatalf("expected cursor line 0 after Clear, got %d", curLine)
 	}
 
-	// Re-insert after clear must work cleanly
+	// Text inserted after a Clear must be the only text.
 	ed.InsertRunes([]rune("new text"))
 	if ed.Text() != "new text" {
 		t.Fatalf("expected 'new text' after re-insert, got %q", ed.Text())
 	}
 }
 
-// TestPromptEditorSoftWrapVisualLayout is a regression test for line duplication
-// when prompt input crosses terminal width boundary and soft-wraps.
+// TestPromptEditorSoftWrapVisualLayout checks the rows and the cursor position of a prompt that
+// is wider than the terminal and wraps. The redraw depends on them: with a wrong row count it
+// draws a line twice.
 func TestPromptEditorSoftWrapVisualLayout(t *testing.T) {
 	ed := NewPromptEditor("")
 	const termWidth = 40
 	ed.SetWidth(termWidth)
 
-	// 1. Single long line without \n: 98 runes + prompt "> " (2 runes) = 100 characters total.
-	// At termWidth 40:
-	// Row 0: 40 chars
-	// Row 1: 40 chars
-	// Row 2: 20 chars
-	// Total visual rows must be 3, cursor must be on visual row 2, visual col 20.
+	// One line of 98 runes after the prompt "> " is 100 characters. At width 40 that is rows of
+	// 40, 40 and 20 characters, so there are 3 rows and the cursor is on row 2 at column 20.
 	longText := strings.Repeat("a", 98)
 	ed.InsertRunes([]rune(longText))
 
@@ -409,9 +389,8 @@ func TestPromptEditorSoftWrapVisualLayout(t *testing.T) {
 		t.Fatalf("expected cursor at visual col 20, got %d", vl.CursorVisualCol)
 	}
 
-	// 2. Move cursor left across the soft-wrap boundary
-	// Move left 25 times -> cursor position is now at char index 73 (total 75 chars with prompt)
-	// 75 chars at width 40: Row 1, Column 35.
+	// Moving left 25 times crosses the wrap. The cursor is then at character 73, 75 columns in
+	// with the prompt, which at width 40 is row 1, column 35.
 	for range 25 {
 		ed.MoveLeft()
 	}
@@ -423,7 +402,7 @@ func TestPromptEditorSoftWrapVisualLayout(t *testing.T) {
 		t.Fatalf("expected cursor at visual col 35, got %d", vl.CursorVisualCol)
 	}
 
-	// MoveHome -> should land on Row 0, Column 2 (right after prompt "> ")
+	// MoveHome puts the cursor on row 0, column 2, right after the prompt "> ".
 	ed.MoveHome()
 	vl = ed.VisualLayout(termWidth)
 	if vl.CursorVisualRow != 0 {
@@ -433,7 +412,7 @@ func TestPromptEditorSoftWrapVisualLayout(t *testing.T) {
 		t.Fatalf("expected cursor at visual col 2 after MoveHome, got %d", vl.CursorVisualCol)
 	}
 
-	// MoveEnd -> should land on Row 2, Column 20
+	// MoveEnd puts the cursor on row 2, column 20.
 	ed.MoveEnd()
 	vl = ed.VisualLayout(termWidth)
 	if vl.CursorVisualRow != 2 {
@@ -443,7 +422,7 @@ func TestPromptEditorSoftWrapVisualLayout(t *testing.T) {
 		t.Fatalf("expected cursor at visual col 20 after MoveEnd, got %d", vl.CursorVisualCol)
 	}
 
-	// 3. Clear() must reset everything cleanly
+	// Clear must reset the layout to one row.
 	ed.Clear()
 	vl = ed.VisualLayout(termWidth)
 	if vl.TotalVisualRows != 1 || vl.CursorVisualRow != 0 {
@@ -543,10 +522,10 @@ func TestPromptEditorHistoryNavigation(t *testing.T) {
 }
 
 func TestActionHistoryShortcut(t *testing.T) {
-	// Ctrl+Y (ASCII 0x19) triggers ActionHistory
+	// Ctrl+Y (0x19) gives ActionHistory.
 	input := "\x19"
 	reader := bufio.NewReader(strings.NewReader(input))
-	_, action, err := ReadSeamlessInput(reader, nil)
+	_, action, err := ReadPromptInput(reader, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -556,9 +535,9 @@ func TestActionHistoryShortcut(t *testing.T) {
 }
 
 func TestClipboard(t *testing.T) {
-	// CopyToClipboard must never report a false success: it either lands the
-	// text through a real channel (OSC 52 or a native utility) or returns an
-	// error explaining exactly why the clipboard was unavailable.
+	// CopyToClipboard must never report a false success: it either copies the text through OSC
+	// 52 or a clipboard command, or returns an error that says why the clipboard was
+	// unavailable.
 	err := CopyToClipboard("hello world")
 	if err != nil && !strings.Contains(err.Error(), "clipboard") {
 		t.Fatalf("unexpected CopyToClipboard error: %v", err)
@@ -575,7 +554,6 @@ func TestPromptEditorCursorAndEdits(t *testing.T) {
 		t.Fatalf("expected cursor 3, got %d", ed.Cursor())
 	}
 
-	// MoveLeft and MoveRight
 	ed.MoveLeft()
 	if ed.Cursor() != 2 {
 		t.Fatalf("expected cursor 2, got %d", ed.Cursor())
@@ -589,7 +567,6 @@ func TestPromptEditorCursorAndEdits(t *testing.T) {
 		t.Fatalf("expected cursor still 3, got %d", ed.Cursor())
 	}
 
-	// MoveHome and MoveEnd
 	ed.MoveHome()
 	if ed.Cursor() != 0 {
 		t.Fatalf("expected cursor 0, got %d", ed.Cursor())
@@ -616,13 +593,13 @@ func TestPromptEditorCursorAndEdits(t *testing.T) {
 		t.Fatalf("expected 'b', got %q", ed.Text())
 	}
 
-	// Insert runes empty slice
+	// Inserting no runes changes nothing.
 	ed.InsertRunes(nil)
 	if ed.Text() != "b" {
 		t.Fatalf("expected 'b', got %q", ed.Text())
 	}
 
-	// Backspace on empty
+	// Backspace in an empty editor does nothing.
 	ed.Backspace()
 	ed.Backspace() // no-op on empty
 	if ed.Text() != "" {

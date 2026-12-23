@@ -137,7 +137,7 @@ func TestToolArgumentsThatAreNotAnObject(t *testing.T) {
 }
 
 // TestGeminiEventEdgeCases feeds the Gemini parser events with missing pieces: none may panic or
-// produce output, and the SSE event name is used when the data carries no event_type.
+// produce output, and the SSE event name is used when the data has no event_type.
 func TestGeminiEventEdgeCases(t *testing.T) {
 	a := newGeminiAccumulator(time.Now())
 	var reasoning []string

@@ -23,7 +23,7 @@ const (
 )
 
 // Seg is a run of text inside a line. Changed runs are the ones an inline
-// (word-level) comparison flagged as actually differing.
+// (word-level) comparison found to differ.
 type Seg struct {
 	Text    string
 	Changed bool
@@ -61,8 +61,11 @@ type File struct {
 	NewlineMissingNew bool
 }
 
-// Empty reports whether nothing changed.
-func (f *File) Empty() bool { return f == nil || (f.Added == 0 && f.Removed == 0) }
+// Empty reports whether nothing changed. A newline added or removed at the end of the file is a
+// change, though it adds and removes no line.
+func (f *File) Empty() bool {
+	return f == nil || (f.Added == 0 && f.Removed == 0 && f.NewlineMissingOld == f.NewlineMissingNew)
+}
 
 // TotalLines is the number of rendered rows across all hunks.
 func (f *File) TotalLines() int {
@@ -83,7 +86,9 @@ type Options struct {
 // DefaultContext is the number of unchanged lines shown around a change.
 const DefaultContext = 3
 
-// lcsCellBudget bounds the DP table size before falling back to block mode.
+// lcsCellBudget is the largest LCS table, in cells, that diffMiddle fills. A
+// region that needs a larger table is split at its anchors or diffed in block
+// mode.
 const lcsCellBudget = 90000
 
 // Text computes the diff between two versions of a file's content.
@@ -103,9 +108,9 @@ func Text(path, oldText, newText string, o Options) *File {
 	a := splitLines(oldText)
 	b := splitLines(newText)
 
-	// diffMiddle trims the common prefix and suffix so the quadratic LCS only
-	// runs over the region that actually differs (the overwhelmingly common
-	// case for surgical edits) while keeping real line numbers exact.
+	// diffMiddle trims the common prefix and suffix, so the quadratic LCS runs
+	// only over the region that differs, which is small for most edits, and the
+	// line numbers stay those of the file.
 	lines := diffMiddle(a, b, 1, 1)
 
 	for _, l := range lines {
@@ -198,7 +203,8 @@ func patienceAnchors(a, b []string) [][2]int {
 		}
 	}
 
-	// Pairs in a's order; the longest increasing subsequence of their j.
+	// pairs lists the anchor candidates in a's order. The anchors are the
+	// longest subsequence of them whose j increases.
 	var pairs [][2]int
 	for _, l := range a {
 		if s := counts[l]; s.inA == 1 && s.inB == 1 {
@@ -233,7 +239,7 @@ func patienceAnchors(a, b []string) [][2]int {
 // delete-then-add interleave for the changed region.
 func lcsLines(a, b []string, aStart, bStart int) []Line {
 	n, m := len(a), len(b)
-	// dp[i][j] = LCS length of a[i:], b[j:]
+	// dp[i][j] is the LCS length of a[i:] and b[j:].
 	dp := make([]int32, (n+1)*(m+1))
 	stride := m + 1
 	for i := n - 1; i >= 0; i-- {
@@ -335,7 +341,8 @@ func pairInline(lines []Line) {
 }
 
 // similar reports whether two lines are close enough that a word diff is more
-// informative than two block rows (at least half the shorter line is shared).
+// informative than two block rows: the start and end they have in common make up
+// at least half the shorter line.
 func similar(x, y string) bool {
 	if x == y {
 		return false
@@ -344,16 +351,16 @@ func similar(x, y string) bool {
 	if rx == "" || ry == "" {
 		return false
 	}
-	shared := 0
 	total := min(len(rx), len(ry))
-	for i := range total {
-		if rx[i] == ry[i] {
-			shared++
-			continue
-		}
-		break
+	start := 0
+	for start < total && rx[start] == ry[start] {
+		start++
 	}
-	return shared*2 >= total
+	end := 0
+	for end < total-start && rx[len(rx)-1-end] == ry[len(ry)-1-end] {
+		end++
+	}
+	return (start+end)*2 >= total
 }
 
 // markInline computes word-level segments for a removed/added pair.

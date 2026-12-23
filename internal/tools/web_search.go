@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -36,10 +37,10 @@ func publicSearchClient() *http.Client {
 		searchClient = &http.Client{
 			Timeout: 15 * time.Second,
 			Transport: &http.Transport{
-				// Unlike fetch_url which accepts arbitrary user-supplied URLs, web_search only
-				// queries hardcoded public endpoints (DuckDuckGo, Wikipedia) with query-escaped
-				// parameters. We intentionally retain ProxyFromEnvironment so developers behind
-				// enterprise/corporate HTTP proxies can search without encountering network failures.
+				// Unlike fetch_url, which accepts any URL the model gives, web_search queries
+				// only hardcoded public endpoints with query-escaped parameters.
+				// ProxyFromEnvironment is kept on purpose, so a developer behind a corporate
+				// HTTP proxy can search.
 				Proxy:                 http.ProxyFromEnvironment,
 				MaxIdleConns:          10,
 				MaxIdleConnsPerHost:   4,
@@ -59,6 +60,12 @@ func publicSearchClient() *http.Client {
 // compromised or spoofed response cannot point a search at this machine or the private
 // network. (fetch_url, which the model aims itself, may reach local services.)
 func checkPublicRedirect(req *http.Request, via []*http.Request) error {
+	return checkPublicRedirectVia(http.ProxyFromEnvironment, req, via)
+}
+
+// checkPublicRedirectVia is checkPublicRedirect with the function that gives the proxy a request
+// goes through, which tests replace.
+func checkPublicRedirectVia(proxyFor func(*http.Request) (*url.URL, error), req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
@@ -66,16 +73,44 @@ func checkPublicRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("redirect to non-HTTP scheme %q blocked", req.URL.Scheme)
 	}
 	host := req.URL.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return checkPublicAddrs(host, addr)
+	}
+	if isLocalHost(host) || endsInNumber(host) {
+		return fmt.Errorf("redirect to local host %s blocked", host)
+	}
+	proxy, err := proxyFor(req)
+	if err != nil {
+		return fmt.Errorf("redirect to %s: %w", host, err)
+	}
+	if proxy != nil {
+		// The proxy resolves the name. This machine may have no DNS for outside names, and its
+		// answer would not be the address the proxy connects to.
+		return nil
+	}
 	addrs, err := net.DefaultResolver.LookupNetIP(req.Context(), "ip", host)
 	if err != nil {
 		return fmt.Errorf("redirect to %s: %w", host, err)
 	}
+	return checkPublicAddrs(host, addrs...)
+}
+
+// checkPublicAddrs returns an error if any of host's addresses is not a public one.
+func checkPublicAddrs(host string, addrs ...netip.Addr) error {
 	for _, addr := range addrs {
 		if addr = addr.Unmap(); !addr.IsGlobalUnicast() || addr.IsPrivate() {
 			return fmt.Errorf("redirect to non-public address %s (%s) blocked", host, addr)
 		}
 	}
 	return nil
+}
+
+// endsInNumber reports whether the last part of host starts with a digit. No public domain ends
+// that way, but an IPv4 address in an old notation does, such as 127.1 or 0x7f.0.0.1.
+func endsInNumber(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	return last != "" && last[0] >= '0' && last[0] <= '9'
 }
 
 type WebSearchTool struct {
@@ -197,6 +232,9 @@ type searchBackend struct {
 	// recency maps each recency the backend can filter by to its own name for it; a search
 	// with a recency skips a backend without that one.
 	recency map[string]string
+	// site is the address of the only site the backend returns pages of, or "" for the whole
+	// web. A search whose domain filters leave the site out skips the backend.
+	site string
 }
 
 // backends lists the sources in the order they are tried: DuckDuckGo's results page, then
@@ -204,11 +242,11 @@ type searchBackend struct {
 // instant answers and a Wikipedia article search.
 func (t *WebSearchTool) backends() []searchBackend {
 	return []searchBackend{
-		{"duckduckgo", "DuckDuckGo", t.searchDDG, ddgRecency},
-		{"brave", "Brave", t.searchBrave, braveRecency},
-		{"bing", "Bing", t.searchBing, bingRecency},
-		{"duckduckgo_instant", "DuckDuckGo instant answers", t.searchDDGInstant, nil},
-		{"wikipedia", "Wikipedia", t.searchWikipedia, nil},
+		{"duckduckgo", "DuckDuckGo", t.searchDDG, ddgRecency, ""},
+		{"brave", "Brave", t.searchBrave, braveRecency, ""},
+		{"bing", "Bing", t.searchBing, bingRecency, ""},
+		{"duckduckgo_instant", "DuckDuckGo instant answers", t.searchDDGInstant, nil, ""},
+		{"wikipedia", "Wikipedia", t.searchWikipedia, nil, wikipediaArticleURL},
 	}
 }
 
@@ -263,7 +301,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, argsJSON string) (string, e
 	var backendErrs []string
 	tried := 0
 	for _, b := range t.backends() {
-		if q.recency != "" && b.recency[q.recency] == "" {
+		if q.recency != "" && b.recency[q.recency] == "" || b.site != "" && !q.keeps(SearchResult{URL: b.site}) {
 			continue
 		}
 		tried++
@@ -405,6 +443,11 @@ func (t *WebSearchTool) searchDDGInstant(ctx context.Context, client *http.Clien
 		return nil, err
 	}
 	defer resp.Body.Close()
+	// Any 2xx is an answer here: this API may send its JSON with status 202, which the results
+	// page uses for a bot challenge.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	}
 
 	var data struct {
 		Heading       string         `json:"Heading"`

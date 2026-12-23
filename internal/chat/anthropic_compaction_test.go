@@ -75,7 +75,7 @@ var compactionTestHistory = []Message{
 
 // TestAnthropicCompactionIsTheTurnRequestPlusCompaction checks that the compaction request is the
 // conversation's own request, byte for byte apart from the compaction parameter, so it reads the
-// conversation's prompt cache, and that it carries the beta header that ordinary turns do not.
+// conversation's prompt cache, and that it sends the beta header that ordinary turns do not.
 func TestAnthropicCompactionIsTheTurnRequestPlusCompaction(t *testing.T) {
 	srv := newRecordingServer(t, streamReply(anthropicTextStream), streamReply(anthropicCompactionStream))
 	client := anthropicTestClient(srv.URL, 0)

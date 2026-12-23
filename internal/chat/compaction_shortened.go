@@ -11,9 +11,10 @@ import (
 	"hmj-agent/v2/internal/logging"
 )
 
-// The limits of a shortened summary request, made when a conversation is too long for the model
-// to read whole. hmj does not know the model's context window, so the transcript starts at
-// shortenedBudget and is halved each time the provider still finds it too long.
+// These are the limits of a shortened summary request, which is made when a conversation is too
+// long for the model to read whole. hmj does not know the model's context window, so the
+// transcript starts at shortenedBudget and is halved each time the provider still finds it too
+// long.
 const (
 	// shortenedBudget is the size, in bytes, of the first shortened transcript.
 	shortenedBudget = 800 << 10
@@ -27,14 +28,14 @@ const (
 	maxTranscriptTextBytes = 16 << 10
 )
 
-// shortenedIntro opens the user message that carries a shortened transcript.
+// shortenedIntro starts the user message that contains a shortened transcript.
 const shortenedIntro = "The conversation so far is too long to send whole, so here is a shortened transcript of it. " +
 	"Long tool inputs and outputs are cut, and the oldest messages may be left out."
 
 // summarizeShortened compacts messages that are too long for the model: the model summarizes a
 // shortened plain-text transcript of them, sent in one user message after the system prompt,
-// without tools. Being plain text, the request carries no tool calls and no reasoning blocks, so
-// no thinking signature can be broken by what was cut. A transcript the provider still finds too
+// without tools. Being plain text, the request has no tool calls and no reasoning blocks, so no
+// thinking signature can be broken by what was cut. A transcript the provider still finds too
 // long is halved, up to shortenedAttempts times; the last refusal is returned.
 func (c *Client) summarizeShortened(ctx context.Context, ref config.ModelRef, messages []Message) (Message, error) {
 	var err error
@@ -51,7 +52,7 @@ func (c *Client) summarizeShortened(ctx context.Context, ref config.ModelRef, me
 	return Message{}, err
 }
 
-// shortenedSummaryRequest returns the system prompt of messages, then one user message holding a
+// shortenedSummaryRequest returns the system prompt of messages, then one user message with a
 // transcript of the other messages in at most budget bytes, and the summary instruction.
 func shortenedSummaryRequest(messages []Message, budget int) []Message {
 	var request, rest []Message
@@ -67,9 +68,9 @@ func shortenedSummaryRequest(messages []Message, budget int) []Message {
 }
 
 // shortenedTranscript writes messages as plain text, each cut to its limit. Everything up to the
-// first user message is kept, so the summary of an earlier compaction and the first request
-// survive; of the rest, the newest messages that fit in budget bytes are kept, and a note
-// stands in for the ones left out.
+// first user message is kept, which keeps the summary of an earlier compaction and the first
+// request. Of the rest, the latest messages that fit in budget bytes are kept, and a note
+// replaces the ones left out.
 func shortenedTranscript(messages []Message, budget int) string {
 	toolNames := map[string]string{}
 	entries := make([]string, len(messages))
@@ -126,8 +127,8 @@ func transcriptEntry(m *Message, toolNames map[string]string) string {
 }
 
 // shortenArguments cuts each string in a tool call's JSON arguments to maxTranscriptToolBytes, so
-// a short field such as a path survives beside a long one such as a file's content, and then the
-// whole to maxTranscriptCallBytes. Arguments that are not valid JSON are cut as text.
+// a short field such as a path is kept whole beside a long one such as a file's content, and then
+// the whole to maxTranscriptCallBytes. Arguments that are not valid JSON are cut as text.
 func shortenArguments(args string) string {
 	var v any
 	if err := json.Unmarshal([]byte(args), &v); err != nil {

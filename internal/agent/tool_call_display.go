@@ -19,20 +19,13 @@ import (
 // prints it: the model's text, then each tool call with its result. A compaction is shown as a
 // notice, followed by its summary when the provider's summary can be read.
 func PrintConversationHistory(conv *session.Conversation) {
-	calls := make(map[string]chat.ToolCall)
-	answered := make(map[string]bool)
-	for _, m := range conv.Messages {
-		for _, tc := range m.ToolCalls {
-			calls[tc.ID] = tc
-		}
-		if m.Role == "tool" {
-			answered[m.ToolCallID] = true
-		}
-	}
+	// The latest step's calls by ID. Steps are kept apart because where a provider sends no IDs,
+	// each step numbers its calls from call_1.
+	var calls map[string]chat.ToolCall
 
 	var printedAny bool
 	var lastRole string
-	for _, m := range conv.Messages {
+	for i, m := range conv.Messages {
 		switch m.Role {
 		case "system":
 			continue
@@ -41,8 +34,8 @@ func PrintConversationHistory(conv *session.Conversation) {
 			if m.Content == session.ContinueAfterCompaction {
 				continue
 			}
-			// As in a turn: the prompt, then the first line of each job notice it carried, which
-			// brings its own blank line
+			// As in a turn, the prompt is printed first and then the first line of each job
+			// notice it came with. A notice prints its own blank line.
 			notices, input := session.SplitJobNotices(m.Content)
 			if input != "" {
 				if lastRole != "" && lastRole != "user" {
@@ -69,8 +62,18 @@ func PrintConversationHistory(conv *session.Conversation) {
 			if m.Content != "" {
 				fmt.Printf("\n%s\n", terminal.RenderMarkdown(theme.Sanitize(m.Content)))
 			}
-			// A call is printed with its result, as it ran; one never answered, here.
+			// A call is printed with its result, in the order it ran. A call that never got a
+			// result is printed here.
+			calls = make(map[string]chat.ToolCall, len(m.ToolCalls))
+			answered := make(map[string]bool, len(m.ToolCalls))
+			for _, result := range conv.Messages[i+1:] {
+				if result.Role != "tool" {
+					break
+				}
+				answered[result.ToolCallID] = true
+			}
 			for _, tc := range m.ToolCalls {
+				calls[tc.ID] = tc
 				if !answered[tc.ID] && !quietTools[tc.Function.Name] {
 					printResumedToolCall(tc)
 				}
@@ -79,13 +82,13 @@ func PrintConversationHistory(conv *session.Conversation) {
 			printedAny = true
 		case "tool":
 			tc := calls[m.ToolCallID]
-			// Jobs that finished while the tool ran are told after its result, as in the turn
+			// Jobs that finished while the tool ran are told after its result, as in the turn.
 			output, notices := session.SplitTrailingJobNotices(m.Content)
 			if quietTools[tc.Function.Name] {
-				printQuietToolResult(tc.Function.Name, tc.Function.Arguments, output, len(m.Images) > 0, 0)
+				printQuietToolResult(tc.Function.Name, tc.Function.Arguments, output, m.IsError, len(m.Images) > 0, 0)
 			} else {
 				printResumedToolCall(tc)
-				printExpandedToolResult(tc.Function.Name, output)
+				printExpandedToolResult(tc.Function.Name, output, m.IsError)
 			}
 			printJobNotices(notices)
 			lastRole = "tool"
@@ -136,27 +139,26 @@ func printExpandedToolCall(name, argsJSON string) {
 	if name == "edit_file" {
 		var raw map[string]any
 		if json.Unmarshal([]byte(argsJSON), &raw) == nil {
-			get := func(key string) string { s, _ := raw[key].(string); return s }
-			edits, _ := raw["edits"].([]any)
-			printEditCall(argsJSON, get("path"), get("old_string"), get("new_string"), edits)
+			printEditCall(argsJSON, raw)
 			return
 		}
 	}
 	fmt.Printf("\n%s\n", toolCallLine(name, argsJSON))
 	if name == "write_file" {
 		var in struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
+			Path    string  `json:"path"`
+			Content *string `json:"content"`
 		}
-		if json.Unmarshal([]byte(argsJSON), &in) == nil && in.Path != "" {
-			printWriteFileDiff(in.Path, in.Content)
+		// Without a content the tool refuses the call, so there is no change to show.
+		if json.Unmarshal([]byte(argsJSON), &in) == nil && in.Path != "" && in.Content != nil {
+			printWriteFileDiff(in.Path, *in.Content)
 		}
 	}
 }
 
 // printWriteFileDiff prints what a write_file call is about to change, before it runs: the
 // file's content against the new content, or every line as added for a new file. A file that
-// cannot be read, or is too large for write_file to back up, gets no diff.
+// cannot be read, or is larger than what write_file may write, gets no diff.
 func printWriteFileDiff(path, content string) {
 	absPath, err := tools.ResolvePath(path)
 	if err != nil {
@@ -194,9 +196,9 @@ func toolCallLine(name, argsJSON string) string {
 		return fmt.Sprintf("%s %s %s", badge, theme.Muted("(unparseable arguments)"), theme.Muted(theme.Sanitize(argsJSON)))
 	}
 
-	// Display-only extraction: missing or non-string argument fields render as
-	// empty strings in the transcript; the actual tool execution re-parses args
-	// strictly and reports real errors.
+	// The arguments are read here for display only: a missing or non-string field is shown as an
+	// empty string. The tool parses the arguments strictly when it runs, and reports what is
+	// wrong with them.
 	get := func(key string) string {
 		s, ok := raw[key].(string)
 		if !ok {
@@ -300,7 +302,7 @@ func printEditFileDiff(path, oldStr, newStr string) {
 		newText := strings.Replace(oldText, oldStr, newStr, 1)
 		d = diff.Text(path, oldText, newText, diff.Options{Inline: true, MaxLines: maxDiffRows})
 	} else if !haveOld && oldStr == "" {
-		// New file creation: show every line as an addition.
+		// A new file shows every line as an addition.
 		d = diff.Text(path, "", EnsureTrailingNewline(newStr), diff.Options{Inline: false, MaxLines: maxDiffRows})
 	}
 
@@ -309,15 +311,18 @@ func printEditFileDiff(path, oldStr, newStr string) {
 		return
 	}
 
-	// Fallback: naive minus/plus block (unreadable path, or not-found old_string).
+	// The path cannot be read or old_string is not in it, so the change is shown as minus and
+	// plus blocks.
 	printEditBlocks(oldStr, newStr)
 }
 
 // printEditCall renders an edit_file call as one diff of the whole call, worked out as the
 // tool will apply it, so replace_all, ignore_whitespace and every one of several edits show.
 // When that fails (the tool will report why), it falls back to printEditFileDiff for a
-// single edit, or minus/plus blocks for each of several.
-func printEditCall(argsJSON, path, oldStr, newStr string, edits []any) {
+// single edit, or minus/plus blocks for each of several. raw is the decoded argsJSON.
+func printEditCall(argsJSON string, raw map[string]any) {
+	path, _ := raw["path"].(string)
+	edits, _ := raw["edits"].([]any)
 	printEditCallLine(path, len(edits))
 	if before, after, err := tools.PreviewEdit(argsJSON); err == nil {
 		if d := diff.Text(path, before, after, diff.Options{Inline: true, MaxLines: maxDiffRows}); !d.Empty() {
@@ -326,10 +331,20 @@ func printEditCall(argsJSON, path, oldStr, newStr string, edits []any) {
 		}
 	}
 	if len(edits) == 0 {
-		printEditFileDiff(path, oldStr, newStr)
+		if oldStr, newStr, ok := editTexts(raw); ok {
+			printEditFileDiff(path, oldStr, newStr)
+		}
 		return
 	}
 	printEachEditBlocks(edits)
+}
+
+// editTexts returns the texts of one replacement in an edit_file call's arguments. It is not ok
+// without a new_string: the tool refuses such an edit, and showing it would look like a deletion.
+func editTexts(edit map[string]any) (oldStr, newStr string, ok bool) {
+	oldStr, _ = edit["old_string"].(string)
+	newStr, ok = edit["new_string"].(string)
+	return oldStr, newStr, ok
 }
 
 // printResumedEditCall renders an edit_file call of a resumed transcript from its arguments
@@ -340,12 +355,11 @@ func printResumedEditCall(argsJSON string) {
 		fmt.Printf("\n%s\n", toolCallLine("edit_file", argsJSON))
 		return
 	}
-	get := func(key string) string { s, _ := raw[key].(string); return s }
+	path, _ := raw["path"].(string)
 	edits, _ := raw["edits"].([]any)
-	printEditCallLine(get("path"), len(edits))
+	printEditCallLine(path, len(edits))
 	if len(edits) == 0 {
-		printEditBlocks(get("old_string"), get("new_string"))
-		return
+		edits = []any{raw}
 	}
 	printEachEditBlocks(edits)
 }
@@ -364,9 +378,9 @@ func printEditCallLine(path string, edits int) {
 func printEachEditBlocks(edits []any) {
 	for _, e := range edits {
 		m, _ := e.(map[string]any)
-		oldStr, _ := m["old_string"].(string)
-		newStr, _ := m["new_string"].(string)
-		printEditBlocks(oldStr, newStr)
+		if oldStr, newStr, ok := editTexts(m); ok {
+			printEditBlocks(oldStr, newStr)
+		}
 	}
 }
 
@@ -388,14 +402,19 @@ func printEditBlocks(oldStr, newStr string) {
 // maxDiffRows caps how many diff rows one tool call prints inline.
 const maxDiffRows = 120
 
-// readFileForDiff reads a file for diffing, returning ok=false when it does not
-// exist or cannot be read (never an error: display must stay best-effort).
+// readFileForDiff reads a file for diffing, returning ok=false when it does not exist, cannot be
+// read or is one the edit will refuse: not a regular file, or too large. It never returns an
+// error, because the display must stay best-effort.
 func readFileForDiff(path string) (string, bool) {
 	if path == "" {
 		return "", false
 	}
 	absPath, err := tools.ResolvePath(path)
 	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > tools.MaxEditableFileSize {
 		return "", false
 	}
 	data, err := os.ReadFile(absPath)
@@ -405,8 +424,8 @@ func readFileForDiff(path string) (string, bool) {
 	return string(data), true
 }
 
-// EnsureTrailingNewline appends a newline to s unless s is empty or already
-// ends with one. Exported for testing.
+// EnsureTrailingNewline appends a newline to s unless s is empty or already ends with one. It is
+// exported for tests.
 func EnsureTrailingNewline(s string) string {
 	if s == "" || strings.HasSuffix(s, "\n") {
 		return s
@@ -442,21 +461,26 @@ func printDiff(d *diff.File) {
 		case diff.StylePath:
 			return theme.FilePath(s)
 		default:
-			// Context lines: pure white text
+			// Everything else is a context line, shown in bright white.
 			return theme.BrightWhite(s)
 		}
 	}
 
-	// Single clean diff header with 2-space indent (DiffHeader gates the
-	// separator glyph for accessibility mode).
-	fmt.Printf("  %s\n", theme.DiffHeader(theme.Sanitize(d.Path), theme.FormatDiffStats(d.Added, d.Removed)))
+	// The diff has one header, indented by 2 spaces. DiffHeader chooses the separator glyph that
+	// suits accessibility mode.
+	stats := theme.FormatDiffStats(d.Added, d.Removed)
+	if d.Added == 0 && d.Removed == 0 {
+		// Only the newline at the end of the file changes, and the diff's last row says how.
+		stats = d.StatSummary()
+	}
+	fmt.Printf("  %s\n", theme.DiffHeader(theme.Sanitize(d.Path), stats))
 
 	for i, row := range d.Render(paint) {
 		if i == 0 {
-			// Skip the redundant header row emitted by d.Render
+			// d.Render emits a header row too, which the header printed above replaces.
 			continue
 		}
-		if strings.Contains(row.Raw, "@@") {
+		if row.HunkHeader {
 			continue
 		}
 		if row.Kind == diff.Del {
@@ -465,7 +489,7 @@ func printDiff(d *diff.File) {
 			fmt.Printf("  %s\n", theme.AddedLine(row.Number, row.Glyph, row.Body))
 		} else {
 			if row.Notice && row.Body == "" {
-				// Hunk separator: its "···" lives in Raw, not Body.
+				// A hunk separator has its "···" in Raw, not in Body.
 				fmt.Printf("  %s\n", theme.Faint(theme.ASCII(row.Raw)))
 				continue
 			}
@@ -479,7 +503,10 @@ func printDiff(d *diff.File) {
 	}
 }
 
-func printExpandedToolResult(toolName string, output string, duration ...time.Duration) {
+// printExpandedToolResult prints a tool's output under its call. failed says that output is
+// the tool's error, which is printed whole on stderr; the text cannot say so, since a
+// command's or a file's first line may be "error: ..." too.
+func printExpandedToolResult(toolName string, output string, failed bool, duration ...time.Duration) {
 	output = strings.TrimRight(output, "\r\n")
 	var durStr string
 	if len(duration) > 0 && duration[0] > 0 {
@@ -493,7 +520,7 @@ func printExpandedToolResult(toolName string, output string, duration ...time.Du
 		return
 	}
 
-	if strings.HasPrefix(output, "error:") {
+	if failed {
 		fmt.Fprintf(os.Stderr, "  %s\n", theme.Danger(theme.Sanitize(output)))
 		if durStr != "" {
 			fmt.Printf("  %s\n", durStr)

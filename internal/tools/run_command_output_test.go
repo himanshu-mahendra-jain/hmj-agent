@@ -83,8 +83,8 @@ func TestRunCommandLongOutputKeepsItsStartAndEnd(t *testing.T) {
 	}
 }
 
-// assertWholeNumberLines checks that part holds consecutive whole numbers, one per line: the
-// cut never falls inside a line.
+// assertWholeNumberLines checks that part contains consecutive whole numbers, one per line:
+// the cut never falls inside a line.
 func assertWholeNumberLines(t *testing.T, name, part string) {
 	t.Helper()
 	lines := strings.Split(part, "\n")
@@ -105,7 +105,7 @@ func assertWholeNumberLines(t *testing.T, name, part string) {
 // start: that line is kept, not skipped as a partial one.
 func TestCommandOutputCutOnALineStart(t *testing.T) {
 	o := newCommandOutput("x", nil)
-	line := strings.Repeat("a", 63) + "\n" // 64 bytes: both parts hold whole lines exactly
+	line := strings.Repeat("a", 63) + "\n" // 64 bytes: both parts contain whole lines exactly
 	for range 2000 {
 		o.Write([]byte(line))
 	}
@@ -131,7 +131,7 @@ func TestRunCommandLongOutputWithoutSaving(t *testing.T) {
 }
 
 // TestRunCommandSavedOutputIsCapped checks that a saved output stops at the cap and the note
-// says the file holds only the start.
+// says the file has only the start.
 func TestRunCommandSavedOutputIsCapped(t *testing.T) {
 	useCommandLogDir(t)
 	old := maxCommandLogBytes
@@ -163,7 +163,7 @@ func TestCommandLogName(t *testing.T) {
 	}
 }
 
-// TestRunCommandShortOutputIsValidUTF8 checks an output that holds a broken character, as
+// TestRunCommandShortOutputIsValidUTF8 checks an output that contains a broken character, as
 // `cut -c` leaves when it cuts inside Arabic text: the broken bytes are dropped.
 func TestRunCommandShortOutputIsValidUTF8(t *testing.T) {
 	got := runCommand(t, `printf 'ok \331\nnext'`)

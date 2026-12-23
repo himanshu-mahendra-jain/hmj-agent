@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// maxCheckWaitSeconds caps check_command's wait_seconds. A model that waits longer holds
-	// the prompt for nothing: it is told when a job ends without asking.
+	// maxCheckWaitSeconds caps check_command's wait_seconds. A model that waits longer keeps
+	// the user from the prompt for nothing: it is told when a job ends without asking.
 	maxCheckWaitSeconds = 120
 	// checkedJobLines and checkedJobBytes bound the output check_command returns; the log
 	// has the rest.

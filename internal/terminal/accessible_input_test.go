@@ -84,7 +84,7 @@ func TestAccessibleReadLines(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := bufio.NewReader(strings.NewReader(tt.input))
-			got, action, err := ReadSeamlessInput(reader, nil)
+			got, action, err := ReadPromptInput(reader, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -103,10 +103,10 @@ func TestAccessibleReadEOF(t *testing.T) {
 	pipeStdin(t)
 
 	reader := bufio.NewReader(strings.NewReader("only\n"))
-	if got, _, err := ReadSeamlessInput(reader, nil); err != nil || got != "only" {
+	if got, _, err := ReadPromptInput(reader, nil); err != nil || got != "only" {
 		t.Fatalf("first read = (%q, %v), want (only, nil)", got, err)
 	}
-	if _, _, err := ReadSeamlessInput(reader, nil); !errors.Is(err, io.EOF) {
+	if _, _, err := ReadPromptInput(reader, nil); !errors.Is(err, io.EOF) {
 		t.Fatalf("read at end = %v, want io.EOF", err)
 	}
 }
@@ -147,7 +147,7 @@ func TestAccessibleReadCookedOnTerminal(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		text, _, err := ReadSeamlessInput(reader, nil)
+		text, _, err := ReadPromptInput(reader, nil)
 		done <- result{text, err}
 	}()
 	select {
@@ -168,7 +168,7 @@ func TestAccessibleReadCookedOnTerminal(t *testing.T) {
 		master.Write([]byte{0x04})
 	}()
 	go func() {
-		_, _, err := ReadSeamlessInput(reader, nil)
+		_, _, err := ReadPromptInput(reader, nil)
 		done <- result{err: err}
 	}()
 	select {
@@ -209,7 +209,7 @@ func TestAccessibleCommandMenuOnTerminal(t *testing.T) {
 	var got string
 	var err2 error
 	out := captureStdout(t, func() {
-		got, _, err2 = ReadSeamlessInput(reader, nil)
+		got, _, err2 = ReadPromptInput(reader, nil)
 	})
 	if err2 != nil {
 		t.Fatalf("unexpected error: %v", err2)

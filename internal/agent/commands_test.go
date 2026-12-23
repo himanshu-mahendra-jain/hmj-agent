@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -11,6 +16,7 @@ import (
 	"hmj-agent/v2/internal/session"
 	"hmj-agent/v2/internal/terminal"
 	"hmj-agent/v2/internal/terminal/theme"
+	"hmj-agent/v2/internal/tools"
 )
 
 func TestCompareHealthResultsOrder(t *testing.T) {
@@ -133,7 +139,7 @@ func newResumeManager(t *testing.T, names ...string) (*session.SessionManager, s
 	sm := session.LoadSessionManager(path, model)
 	sm.Rename(sm.ActiveID, names[0])
 	for _, n := range names[1:] {
-		sm.New(n)
+		newConversation(t, sm, n)
 	}
 	if err := sm.Save(); err != nil {
 		t.Fatal(err)
@@ -176,6 +182,25 @@ func TestResumeCallbacksRename(t *testing.T) {
 	}
 }
 
+// TestResumeConfirmationCountsTypedPrompts checks the line printed for a resumed conversation:
+// it counts the prompts the user typed and words a count of one as one message.
+func TestResumeConfirmationCountsTypedPrompts(t *testing.T) {
+	conv := &session.Conversation{ID: "7", Name: "notes", Model: config.ModelRef{Provider: "p", Model: "m"}}
+	for _, tc := range []struct {
+		prompts int
+		want    string
+	}{{0, "(id: 7, 0 user messages) model: p/m"}, {1, "(id: 7, 1 user message) model: p/m"}, {2, "(id: 7, 2 user messages) model: p/m"}} {
+		conv.Messages = nil
+		for range tc.prompts {
+			conv.Messages = append(conv.Messages, chat.Message{Role: "user", Content: "hi"}, chat.Message{Role: "assistant", Content: "hello"})
+		}
+		out := theme.StripANSI(captureOutput(t, func() { printResumedConversation(conv) }))
+		if !strings.Contains(out, "resumed conversation notes "+tc.want) {
+			t.Errorf("%d prompts: printed %q, want %q in it", tc.prompts, out, tc.want)
+		}
+	}
+}
+
 func TestResumeCallbacksDelete(t *testing.T) {
 	t.Run("inactive conversation", func(t *testing.T) {
 		sm, path := newResumeManager(t, "first", "second", "third")
@@ -193,6 +218,48 @@ func TestResumeCallbacksDelete(t *testing.T) {
 		}
 		if reloaded := session.LoadSessionManager(path, config.ModelRef{}); len(reloaded.Conversations) != 2 {
 			t.Errorf("deletion not saved: %d conversations on disk", len(reloaded.Conversations))
+		}
+	})
+	t.Run("the conversation's background jobs are stopped", func(t *testing.T) {
+		sm, _ := newResumeManager(t, "first", "second")
+		scratch := sm.Conversations["1"].ScratchDir
+		pidFile := filepath.Join(t.TempDir(), "pid")
+		_, err := (&tools.RunCommandTool{}).Execute(tools.WithScratchDir(context.Background(), scratch),
+			`{"background":true,"command":"sleep 60 & echo $! > `+pidFile+`; wait"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tools.Jobs.DropOwner(scratch) })
+		var pid int
+		for range 500 {
+			if data, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(data), "\n") {
+				pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if pid == 0 || syscall.Kill(pid, 0) != nil {
+			t.Fatalf("the background job did not start (pid %d)", pid)
+		}
+
+		var msgs []string
+		if err := resumeCallbacks(sm, &msgs).OnDelete(terminal.SelectItem{ID: "1"}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(msgs, []string{"deleted conversation: first (stopped its background job)"}) {
+			t.Errorf("msgs = %q", msgs)
+		}
+		for range 500 {
+			if syscall.Kill(pid, 0) != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if syscall.Kill(pid, 0) == nil {
+			t.Errorf("the deleted conversation's job (pid %d) is still running", pid)
+		}
+		if n := tools.Jobs.Running(scratch); n != 0 || len(tools.Jobs.TakeFinished(scratch)) != 0 {
+			t.Errorf("the deleted conversation still has jobs: %d running", n)
 		}
 	})
 	t.Run("active conversation moves the active pointer", func(t *testing.T) {
@@ -231,4 +298,14 @@ func TestResumeCallbacksDelete(t *testing.T) {
 			t.Errorf("state changed: msgs=%v conversations=%d", msgs, len(sm.Conversations))
 		}
 	})
+}
+
+// newConversation starts a conversation with sm.New, which must succeed, and returns it.
+func newConversation(t testing.TB, sm *session.SessionManager, name string) *session.Conversation {
+	t.Helper()
+	conv, err := sm.New(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
 }

@@ -86,7 +86,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 
 	cfg := mockAgentConfig(server.URL)
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunnerWithTools(client, cfg, []tools.Tool{&panickingMockTool{}})
+	runner := agent.NewRunnerWithTools(client, []tools.Tool{&panickingMockTool{}})
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 
 	// A panicking tool must never escape Runner.Run: the production recover
@@ -151,7 +151,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 	defer server.Close()
 
 	client := chat.NewClient(mockAgentConfig(server.URL))
-	runner := agent.NewRunner(client, mockAgentConfig(server.URL))
+	runner := agent.NewRunner(client)
 
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	err := runner.Run(context.Background(), conv, "hi")
@@ -218,7 +218,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 
 	cfg := mockAgentConfig(server.URL)
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunner(client, cfg)
+	runner := agent.NewRunner(client)
 
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	if err := runner.Run(context.Background(), conv, "list files"); err != nil {
@@ -247,7 +247,7 @@ func TestAgentRunHalt(t *testing.T) {
 
 	cfg := mockAgentConfig(server.URL)
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunner(client, cfg)
+	runner := agent.NewRunner(client)
 
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -263,7 +263,7 @@ func TestAgentRunHalt(t *testing.T) {
 func TestAgentRunnerCustomTools(t *testing.T) {
 	cfg := mockAgentConfig("http://127.0.0.1:1") // unreachable; not dialed
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunnerWithTools(client, cfg, []tools.Tool{&tools.ReadFileTool{}})
+	runner := agent.NewRunnerWithTools(client, []tools.Tool{&tools.ReadFileTool{}})
 
 	if len(runner.ToolDefs) != 1 || runner.ToolDefs[0].Function.Name != "read_file" {
 		t.Errorf("expected exactly read_file tool, got %d tools", len(runner.ToolDefs))
@@ -314,7 +314,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 
 	cfg := mockAgentConfig(server.URL)
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunner(client, cfg)
+	runner := agent.NewRunner(client)
 
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	if err := runner.Run(context.Background(), conv, "go"); err != nil {
@@ -357,33 +357,33 @@ func TestShortcutsTable(t *testing.T) {
 func TestHandleResumeDirect(t *testing.T) {
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "p", Model: "m"})
 
-	// Empty conversations
+	// With no conversations, HandleResume has nothing to list and returns.
 	sm.Conversations = make(map[string]*session.Conversation)
 	reader := bufio.NewReader(strings.NewReader(""))
-	if err := agent.HandleResume(config.Config{}, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("unexpected error on empty resume: %v", err)
 	}
 
-	// Populated conversations - user confirms index 1
-	c1 := sm.New("c1")
+	// With a conversation saved, the user picks item 1.
+	c1 := newConversation(t, sm, "c1")
 	c1.Messages = append(c1.Messages, chat.Message{Role: "user", Content: "Hello from test"})
 	if err := sm.Save(); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
 
 	reader = bufio.NewReader(strings.NewReader("1\n"))
-	if err := agent.HandleResume(config.Config{}, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("unexpected error on populated resume: %v", err)
 	}
 
-	// Unconfirmed / empty choice
+	// An empty line picks nothing.
 	reader = bufio.NewReader(strings.NewReader("\n"))
-	if err := agent.HandleResume(config.Config{}, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("unexpected error on unconfirmed resume: %v", err)
 	}
 }
 
-func TestComprehensiveAgentToolRendering(t *testing.T) {
+func TestPrintConversationHistoryWithToolCalls(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 
@@ -452,16 +452,16 @@ func TestComprehensiveAgentToolRendering(t *testing.T) {
 				},
 			},
 			{Role: "tool", ToolCallID: "c1", Content: "[empty file]"},
-			{Role: "tool", ToolCallID: "c2", Content: "successfully wrote 14 bytes to created.txt"},
+			{Role: "tool", ToolCallID: "c2", Content: "wrote 14 bytes to created.txt"},
 			{Role: "tool", ToolCallID: "c3", Content: "error: failed to edit"},
 		},
 	}
 
-	// Exercise PrintConversationHistory with all tool calls and roles
+	// PrintConversationHistory must print every role and tool call above without failing.
 	agent.PrintConversationHistory(conv)
 }
 
-func TestComprehensiveHandleHistoryActions(t *testing.T) {
+func TestHandleHistoryCopiesAndShowsATurn(t *testing.T) {
 	conv := &session.Conversation{
 		ID:   "hist-test",
 		Name: "hist-test",
@@ -503,19 +503,14 @@ func TestComprehensiveHandleHistoryActions(t *testing.T) {
 	}
 }
 
-func TestComprehensiveHandleResumeCallbacks(t *testing.T) {
-	cfg := config.Config{
-		Providers: map[string]config.Provider{
-			"p": {BaseURL: "http://localhost", Models: []config.Model{{ID: "m"}}},
-		},
-	}
+func TestHandleResumeAcceptsAMenuChoice(t *testing.T) {
 	modelRef := config.ModelRef{Provider: "p", Model: "m"}
 	sm := session.LoadSessionManager("", modelRef)
-	sm.New("conv-to-rename")
+	newConversation(t, sm, "conv-to-rename")
 
-	// Test selecting and resuming conversation
+	// The input selects item 1, which resumes that conversation.
 	reader := bufio.NewReader(strings.NewReader("1\n"))
-	if err := agent.HandleResume(cfg, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("HandleResume failed: %v", err)
 	}
 }
@@ -534,7 +529,7 @@ func TestParentContextCancellationAgent(t *testing.T) {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		// Block indefinitely until server or gate is closed
+		// The handler blocks until the server or the gate is closed.
 		select {
 		case <-gate:
 		case <-r.Context().Done():
@@ -553,7 +548,7 @@ func TestParentContextCancellationAgent(t *testing.T) {
 	}
 
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunner(client, cfg)
+	runner := agent.NewRunner(client)
 	conv := &session.Conversation{
 		ID:    "test-cancel-conv",
 		Name:  "cancel test",
@@ -567,10 +562,9 @@ func TestParentContextCancellationAgent(t *testing.T) {
 		done <- runner.Run(ctx, conv, "test prompt")
 	}()
 
-	// Allow the request to establish connection
+	// The sleep gives the request time to connect.
 	time.Sleep(50 * time.Millisecond)
 
-	// Cancel the parent context
 	cancel()
 
 	select {
@@ -615,7 +609,7 @@ func TestConcurrentAgentStress(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			client := chat.NewClient(cfg)
-			runner := agent.NewRunner(client, cfg)
+			runner := agent.NewRunner(client)
 			conv := &session.Conversation{
 				ID:    fmt.Sprintf("conv-stress-%d", id),
 				Name:  "stress test",
@@ -643,36 +637,31 @@ func TestEnsureTrailingNewline(t *testing.T) {
 }
 
 func TestHandleResumeRenameDeleteCancel(t *testing.T) {
-	cfg := config.Config{
-		Providers: map[string]config.Provider{
-			"p": {BaseURL: "http://localhost", Models: []config.Model{{ID: "m"}}},
-		},
-	}
 	newSM := func() *session.SessionManager {
 		sm := session.LoadSessionManager("", config.ModelRef{Provider: "p", Model: "m"})
-		sm.New("target")
+		newConversation(t, sm, "target")
 		return sm
 	}
 
-	// Ctrl+E rename flow: select item 1, press Ctrl+E ('e'), type new name
+	// For a rename, the input selects item 1 and types a new name.
 	sm := newSM()
 	reader := bufio.NewReader(strings.NewReader("1\nrename-to-x\n"))
-	if err := agent.HandleResume(cfg, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("HandleResume rename flow failed: %v", err)
 	}
 
-	// Ctrl+D delete flow: select item 1, press Ctrl+D, confirm with y
+	// For a delete, the input selects item 1 and confirms with y.
 	sm = newSM()
-	sm.New("keepme")
+	newConversation(t, sm, "keepme")
 	reader = bufio.NewReader(strings.NewReader("1\ny\n"))
-	if err := agent.HandleResume(cfg, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("HandleResume delete flow failed: %v", err)
 	}
 
-	// Esc cancel: send escape sequence
+	// For a cancel, the input is an Esc byte.
 	sm = newSM()
 	reader = bufio.NewReader(strings.NewReader("\x1b\n"))
-	if err := agent.HandleResume(cfg, sm, reader); err != nil {
+	if err := agent.HandleResume(sm, reader); err != nil {
 		t.Fatalf("HandleResume cancel flow failed: %v", err)
 	}
 }
@@ -725,7 +714,7 @@ func TestModelRetentionAcrossNew(t *testing.T) {
 		t.Fatalf("expected initial model-1, got %s", sm.Active().Model.Model)
 	}
 
-	// 1. Switch to model-2 via HandleModels
+	// The user switches to model-2 with HandleModels.
 	reader := bufio.NewReader(strings.NewReader("2\n"))
 	if err := agent.HandleModels(cfg, sm, reader); err != nil {
 		t.Fatalf("HandleModels failed: %v", err)
@@ -734,7 +723,7 @@ func TestModelRetentionAcrossNew(t *testing.T) {
 		t.Fatalf("expected active model to switch to model-2, got %s", sm.Active().Model.Model)
 	}
 
-	// 2. Create new chat (Ctrl+N / HandleNew) -> should keep model-2, NOT revert to model-1!
+	// A new conversation (Ctrl+N, HandleNew) must keep model-2 and not go back to model-1.
 	if err := agent.HandleNew(sm); err != nil {
 		t.Fatalf("HandleNew failed: %v", err)
 	}
@@ -742,7 +731,7 @@ func TestModelRetentionAcrossNew(t *testing.T) {
 		t.Fatalf("HandleNew reset model to %s instead of retaining model-2", sm.Active().Model.Model)
 	}
 
-	// 3. Switch to model-3 via HandleModels
+	// The user switches to model-3 with HandleModels.
 	reader = bufio.NewReader(strings.NewReader("3\n"))
 	if err := agent.HandleModels(cfg, sm, reader); err != nil {
 		t.Fatalf("HandleModels failed: %v", err)
@@ -751,7 +740,7 @@ func TestModelRetentionAcrossNew(t *testing.T) {
 		t.Fatalf("expected active model to switch to model-3, got %s", sm.Active().Model.Model)
 	}
 
-	// 4. Create new chat (Ctrl+N / HandleNew) -> should keep model-3!
+	// A new conversation must keep model-3.
 	if err := agent.HandleNew(sm); err != nil {
 		t.Fatalf("HandleNew failed: %v", err)
 	}
@@ -779,13 +768,13 @@ func TestModelRetentionAcrossProgramRestart(t *testing.T) {
 	model1 := config.ModelRef{Provider: "test-provider", Model: "model-1"}
 	model2 := config.ModelRef{Provider: "test-provider", Model: "model-2"}
 
-	// 1. Initial process: start hmj with model-1 as config default
+	// The first process starts hmj with model-1 as the config default.
 	sm1 := session.LoadSessionManager(sessionFile, model1)
 	if sm1.Active().Model.Model != "model-1" {
 		t.Fatalf("expected initial model-1, got %s", sm1.Active().Model.Model)
 	}
 
-	// 2. User switches to model-2 via HandleModels
+	// The user switches to model-2 with HandleModels.
 	reader := bufio.NewReader(strings.NewReader("2\n"))
 	if err := agent.HandleModels(cfg, sm1, reader); err != nil {
 		t.Fatalf("HandleModels failed: %v", err)
@@ -794,7 +783,7 @@ func TestModelRetentionAcrossProgramRestart(t *testing.T) {
 		t.Fatalf("expected model-2, got %s", sm1.Active().Model.Model)
 	}
 
-	// 3. User closes agent with Ctrl+D (triggers saveSession)
+	// The user closes hmj with Ctrl+D, which saves the session.
 	if err := sm1.Save(); err != nil {
 		t.Fatalf("save failed: %v", err)
 	}
@@ -802,15 +791,16 @@ func TestModelRetentionAcrossProgramRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 4. User reopens by typing hmj (new process loads session with model-1 config default)
+	// The user starts hmj again: a new process loads the session, with model-1 still the
+	// config default.
 	sm2 := session.LoadSessionManager(sessionFile, model1)
 	active := sm2.Active()
 	if active.Model.Model != "model-2" {
 		t.Fatalf("reopened active conversation has %s, expected persisted model-2", active.Model.Model)
 	}
 
-	// 5. User presses Ctrl+N (/new) after reopening
-	cNew := sm2.New("")
+	// The user presses Ctrl+N (/new) in the new process.
+	cNew := newConversation(t, sm2, "")
 	if cNew.Model.Model != "model-2" {
 		t.Fatalf("new conversation after reopen has %s, expected model-2", cNew.Model.Model)
 	}
@@ -820,7 +810,7 @@ func TestModelFallbackWhenModelRemovedFromConfig(t *testing.T) {
 	tempDir := t.TempDir()
 	sessionFile := tempDir
 
-	// Initial config has model-1 and model-deprecated
+	// The first config has model-1 and model-deprecated.
 	cfgInitial := config.Config{
 		Providers: map[string]config.Provider{
 			"test-provider": {
@@ -839,7 +829,7 @@ func TestModelFallbackWhenModelRemovedFromConfig(t *testing.T) {
 	}
 	sm1 := session.LoadSessionManager(sessionFile, model1)
 
-	// User switched to model-deprecated
+	// The user switches to model-deprecated.
 	reader := bufio.NewReader(strings.NewReader("2\n"))
 	if err := agent.HandleModels(cfgInitial, sm1, reader); err != nil {
 		t.Fatalf("HandleModels failed: %v", err)
@@ -854,7 +844,7 @@ func TestModelFallbackWhenModelRemovedFromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Now user modifies config.json to remove model-deprecated before restarting hmj:
+	// Before restarting hmj, the user removes model-deprecated from config.json.
 	cfgUpdated := config.Config{
 		Providers: map[string]config.Provider{
 			"test-provider": {
@@ -873,7 +863,7 @@ func TestModelFallbackWhenModelRemovedFromConfig(t *testing.T) {
 	sm2 := session.LoadSessionManager(sessionFile, modelDefault)
 	conv := sm2.Active()
 
-	// Simulate main.go startup validation
+	// This is the check main.go makes at startup.
 	if _, err := cfgUpdated.Resolve(conv.Model); err != nil {
 		conv.Model = modelDefault
 		sm2.SetDefaultModel(conv.Model)
@@ -891,7 +881,7 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := tempDir + "/config.json"
 
-	// 1. Initial config on disk with model-1 only
+	// The config on disk starts with model-1 only.
 	initialJSON := `{
 		"providers": {
 			"my-provider": {
@@ -916,7 +906,7 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "my-provider", Model: "model-1"})
 
-	// 2. User modifies config.json while agent is running to add model-2 and model-3
+	// While hmj runs, the user adds model-2 and model-3 to config.json.
 	updatedJSON := `{
 		"providers": {
 			"my-provider": {
@@ -933,7 +923,7 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 		t.Fatalf("failed writing updated config: %v", err)
 	}
 
-	// 3. User triggers Ctrl+O / models selection -> auto-reload fires
+	// The user opens the model selector (Ctrl+O), which reloads the config.
 	reloadedCfg, err := config.ReloadConfig(configPath, cfg)
 	if err != nil {
 		t.Fatalf("reload failed: %v", err)
@@ -942,7 +932,7 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 		t.Fatalf("expected 3 reloaded models, got %d", len(reloadedCfg.AllModels()))
 	}
 
-	// 4. User selects dynamically added model-3 (item 3)
+	// The user selects model-3, which the reload added (item 3).
 	reader := bufio.NewReader(strings.NewReader("3\n"))
 	if err := agent.HandleModels(reloadedCfg, sm, reader); err != nil {
 		t.Fatalf("HandleModels failed with reloaded config: %v", err)
@@ -952,7 +942,8 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 		t.Fatalf("expected active model to switch to model-3, got %s", sm.Active().Model.Model)
 	}
 
-	// 5. If user saves malformed JSON (e.g. while editing), reload fails gracefully keeping previous models
+	// A config saved as malformed JSON, as can happen during an edit, fails to reload and the
+	// earlier models stay.
 	malformedJSON := `{"providers": {`
 	if err := os.WriteFile(configPath, []byte(malformedJSON), 0600); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
@@ -966,8 +957,7 @@ func TestAutoRefreshModelsOnConfigUpdate(t *testing.T) {
 	}
 }
 
-// TestAgentHelpers verifies small pure helpers used by the run loop.
-func TestAgentHelpers(t *testing.T) {
+func TestFormatNumberAndDuration(t *testing.T) {
 	if got := agent.FormatNumber(1500000); got != "1,500,000" {
 		t.Errorf("FormatNumber(1500000) = %q, want 1,500,000", got)
 	}
@@ -990,7 +980,7 @@ func TestSessionManagerAndCommands(t *testing.T) {
 	}
 
 	client := chat.NewClient(cfg)
-	runner := agent.NewRunner(client, cfg)
+	runner := agent.NewRunner(client)
 
 	if len(runner.Tools) != 9 {
 		t.Fatalf("expected 9 tools, got: %d", len(runner.Tools))
@@ -1003,7 +993,7 @@ func TestSessionManagerAndCommands(t *testing.T) {
 		t.Fatalf("expected default conversation, got %s", sm.Active().Name)
 	}
 
-	c2 := sm.New("feature-auth")
+	c2 := newConversation(t, sm, "feature-auth")
 	if sm.Active().ID != c2.ID || sm.Active().Name != "feature-auth" {
 		t.Fatalf("expected active conversation feature-auth, got %s", sm.Active().Name)
 	}
@@ -1013,7 +1003,7 @@ func TestSessionManagerAndCommands(t *testing.T) {
 		t.Fatalf("failed resuming conversation 1: %v", err)
 	}
 
-	// Test shortcut action handler: HandleNew adds a conversation and keeps the earlier ones
+	// HandleNew adds a conversation and keeps the earlier ones.
 	if err := agent.HandleNew(sm); err != nil {
 		t.Fatalf("HandleNew failed: %v", err)
 	}
@@ -1035,9 +1025,9 @@ func TestInteractiveCommandsAndShortcuts(t *testing.T) {
 	}
 	modelRef := config.ModelRef{Provider: "dummy", Model: "model-a"}
 	sm := session.LoadSessionManager("", modelRef)
-	sm.New("second-chat")
+	newConversation(t, sm, "second-chat")
 
-	// 1. Interactive HandleModels selection (user types "2")
+	// HandleModels selects the model the user types ("2").
 	reader := bufio.NewReader(strings.NewReader("2\n"))
 	err := agent.HandleModels(cfg, sm, reader)
 	if err != nil {
@@ -1047,9 +1037,9 @@ func TestInteractiveCommandsAndShortcuts(t *testing.T) {
 		t.Fatalf("expected active model to switch to model-b, got %s", sm.Active().Model.Model)
 	}
 
-	// 2. Interactive HandleResume selection by 1-based index (user types "1" to switch back to default)
+	// HandleResume selects by 1-based index: the user types "1" to go back to default.
 	reader = bufio.NewReader(strings.NewReader("1\n"))
-	err = agent.HandleResume(cfg, sm, reader)
+	err = agent.HandleResume(sm, reader)
 	if err != nil {
 		t.Fatalf("HandleResume interactive failed: %v", err)
 	}
@@ -1057,9 +1047,9 @@ func TestInteractiveCommandsAndShortcuts(t *testing.T) {
 		t.Fatalf("expected active to be default, got %s", sm.Active().Name)
 	}
 
-	// 3. Interactive HandleResume cancellation on empty Enter
+	// HandleResume is cancelled by an empty line.
 	reader = bufio.NewReader(strings.NewReader("\n"))
-	err = agent.HandleResume(cfg, sm, reader)
+	err = agent.HandleResume(sm, reader)
 	if err != nil {
 		t.Fatalf("HandleResume cancel failed: %v", err)
 	}
@@ -1118,7 +1108,7 @@ data: {"type":"response.completed","response":{"status":"completed","usage":{"in
 	})
 
 	cfg := mockAgentConfig(server.URL)
-	runner := agent.NewRunner(chat.NewClient(cfg), cfg)
+	runner := agent.NewRunner(chat.NewClient(cfg))
 	conv := &session.Conversation{ID: "c1", Name: "test", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	if err := runner.Run(context.Background(), conv, "list files"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1243,7 +1233,7 @@ func TestAgentRunMultiTurnWriteThenReadBack(t *testing.T) {
 	sessionPath := t.TempDir()
 	sm := session.LoadSessionManager(sessionPath, config.ModelRef{Provider: "mock", Model: "mock-model"})
 	conv := sm.Active()
-	runner := agent.NewRunner(chat.NewClient(cfg), cfg)
+	runner := agent.NewRunner(chat.NewClient(cfg))
 
 	out := captureStdout(t, func() {
 		if err := runner.Run(context.Background(), conv, "write a note then read it back"); err != nil {
@@ -1321,7 +1311,7 @@ func TestAgentRunMultiTurnWriteThenReadBack(t *testing.T) {
 
 // A turn that answers in one step has no point between steps to compact at, however large the
 // conversation. Once it has ended over the limit, the conversation is compacted with the
-// provider's compact endpoint, and the next turn carries the compacted window in place of the
+// provider's compact endpoint, and the next turn sends the compacted window in place of the
 // history. (A turn of several steps is compacted between them: mid_turn_compaction_test.go.)
 func TestCompactionRunsAfterTheTurnOverTheLimit(t *testing.T) {
 	t.Chdir(t.TempDir())
@@ -1344,7 +1334,7 @@ func TestCompactionRunsAfterTheTurnOverTheLimit(t *testing.T) {
 	defer server.Close()
 
 	cfg := mockAgentConfig(server.URL)
-	runner := agent.NewRunner(chat.NewClient(cfg), cfg)
+	runner := agent.NewRunner(chat.NewClient(cfg))
 	conv := &session.Conversation{ID: "c1", Model: config.ModelRef{Provider: "mock", Model: "mock-model"}}
 	conv.Messages = append(conv.Messages,
 		chat.Message{Role: "system", Content: "SYSTEM"},
@@ -1376,4 +1366,14 @@ func TestCompactionRunsAfterTheTurnOverTheLimit(t *testing.T) {
 	if !strings.Contains(body, "next request") || !strings.Contains(body, "ENCRYPTED-WINDOW") || strings.Contains(body, "old request") {
 		t.Error("the next turn should carry the compacted window and the new prompt, not the compacted history")
 	}
+}
+
+// newConversation starts a conversation with sm.New, which must succeed, and returns it.
+func newConversation(t testing.TB, sm *session.SessionManager, name string) *session.Conversation {
+	t.Helper()
+	conv, err := sm.New(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
 }

@@ -10,7 +10,7 @@ import (
 // searchRecencies are the values web_search's recency takes, from the narrowest.
 var searchRecencies = []string{"day", "week", "month", "year"}
 
-// The search engines' own names for each recency. Bing has none for a year.
+// These are the search engines' own names for each recency. Bing has none for a year.
 var (
 	ddgRecency   = map[string]string{"day": "d", "week": "w", "month": "m", "year": "y"}
 	braveRecency = map[string]string{"day": "pd", "week": "pw", "month": "pm", "year": "py"}

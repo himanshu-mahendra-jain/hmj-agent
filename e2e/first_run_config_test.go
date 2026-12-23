@@ -68,7 +68,7 @@ func TestInvalidConfigIsReportedNotReplaced(t *testing.T) {
 	}
 }
 
-// assertStarterConfig checks that path holds config.example.json with mode 0600.
+// assertStarterConfig checks that path is a copy of config.example.json with mode 0600.
 func assertStarterConfig(t *testing.T, path string) {
 	t.Helper()
 	want, err := os.ReadFile(filepath.Join("..", "config.example.json"))

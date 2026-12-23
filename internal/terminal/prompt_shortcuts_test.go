@@ -10,7 +10,31 @@ import (
 	"time"
 )
 
-// TestPromptShortcutsOnTerminal types every prompt key into ReadSeamlessInput on a pseudo
+// TestLeavingAMultiRowPromptMovesBelowIt checks that every key that ends the prompt moves the
+// cursor from the first of its three rows to the last before the new line, so what is printed
+// next does not overwrite the rest of the prompt.
+func TestLeavingAMultiRowPromptMovesBelowIt(t *testing.T) {
+	for name, key := range map[string]string{"Enter": "\r", "Ctrl+D": "\x04", "Ctrl+N": "\x0e", "Ctrl+Y": "\x19"} {
+		t.Run(name, func(t *testing.T) {
+			screen := newPTYScreen(t)
+			ch := startPromptInput(bufio.NewReader(os.Stdin))
+			screen.waitFor(t, "\x1b[?2004h")
+			screen.Type(t, "\x1b[200~one\ntwo\nthree\x1b[201~")
+			screen.waitFor(t, "three")
+			screen.Type(t, "\x1b[A\x1b[A")
+			time.Sleep(100 * time.Millisecond)
+			mark := screen.Len()
+			screen.Type(t, key)
+			<-ch
+			screen.waitForAfter(t, mark, "\x1b[2B")
+			if after := screen.String()[mark:]; !strings.Contains(after, "\x1b[2B\r\n") {
+				t.Errorf("%s left the prompt with %q", name, after)
+			}
+		})
+	}
+}
+
+// TestPromptShortcutsOnTerminal types every prompt key into ReadPromptInput on a pseudo
 // terminal, byte for byte as a terminal sends it, and checks what the prompt returns. It
 // covers the keys the shortcuts table lists and the standard shell editing keys it leaves out.
 // Each element of keys is typed after a pause, so a lone Esc is not read as the start of an
@@ -30,7 +54,6 @@ func TestPromptShortcutsOnTerminal(t *testing.T) {
 		wantAction ShortcutAction
 		wantErr    error
 	}{
-		// Typing and submitting
 		{name: "Enter submits", keys: []string{"hello\r"}, wantText: "hello"},
 		{name: "newline submits", keys: []string{"hello\n"}, wantText: "hello"},
 		{name: "UTF-8 text", keys: []string{"é日\r"}, wantText: "é日"},
@@ -39,7 +62,6 @@ func TestPromptShortcutsOnTerminal(t *testing.T) {
 		{name: "Ctrl+H is Backspace", keys: []string{"abc\x08\r"}, wantText: "ab"},
 		{name: "unbound control keys are ignored", keys: []string{"a\x02\x0c\x14b\r"}, wantText: "ab"},
 
-		// Cursor movement
 		{name: "Left", keys: []string{"ac" + left + "b\r"}, wantText: "abc"},
 		{name: "Left in application mode", keys: []string{"ac\x1bODb\r"}, wantText: "abc"},
 		{name: "Right", keys: []string{"ac" + left + left + "\x1b[Cb\r"}, wantText: "abc"},
@@ -61,7 +83,6 @@ func TestPromptShortcutsOnTerminal(t *testing.T) {
 		{name: "Alt+F", keys: []string{"one two\x01\x1bf_\r"}, wantText: "one_ two"},
 		{name: "word keys skip punctuation", keys: []string{"src/main.go" + ctrlLeft + ctrlLeft + "_\r"}, wantText: "src/_main.go"},
 
-		// Deleting
 		{name: "Delete", keys: []string{"abc" + left + "\x1b[3~\r"}, wantText: "ab"},
 		{name: "Ctrl+U", keys: []string{"drop me\x15kept\r"}, wantText: "kept"},
 		{name: "Ctrl+K", keys: []string{"keepdrop" + strings.Repeat(left, 4) + "\x0b\r"}, wantText: "keep"},
@@ -76,11 +97,9 @@ func TestPromptShortcutsOnTerminal(t *testing.T) {
 		{name: "Ctrl+C with text clears it", keys: []string{"draft\x03new\r"}, wantText: "new"},
 		{name: "Ctrl+C on an empty prompt is ignored", keys: []string{"\x03hello\r"}, wantText: "hello"},
 
-		// Prompt history
 		{name: "Up recalls history", history: []string{"older", "newest"}, keys: []string{"\x1b[A\x1b[A\r"}, wantText: "older"},
 		{name: "Down restores the draft", history: []string{"older"}, keys: []string{"draft\x1b[A\x1b[B!\r"}, wantText: "draft!"},
 
-		// Keys that end the prompt
 		{name: "Ctrl+D exits", keys: []string{"\x04"}, wantErr: io.EOF},
 		{name: "Ctrl+N", keys: []string{"\x0e"}, wantAction: ActionNew},
 		{name: "Ctrl+R", keys: []string{"\x12"}, wantAction: ActionResume},
@@ -97,7 +116,7 @@ func TestPromptShortcutsOnTerminal(t *testing.T) {
 			t.Cleanup(func() { SetPromptHistory(saved) })
 
 			screen := newPTYScreen(t)
-			ch := readSeamless(bufio.NewReader(os.Stdin))
+			ch := startPromptInput(bufio.NewReader(os.Stdin))
 			// Keys typed before raw mode is on would be handled by the line discipline.
 			screen.waitFor(t, "\x1b[?2004h")
 			for i, k := range tc.keys {

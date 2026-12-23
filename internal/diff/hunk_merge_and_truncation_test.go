@@ -152,7 +152,7 @@ func TestMaxLinesCutsBetweenHunks(t *testing.T) {
 		if last.Lines[len(last.Lines)-1].Kind != Add {
 			t.Errorf("kept rows of the cut hunk = %+v, want them to end with the added line", last.Lines)
 		}
-		if !strings.Contains(d.Plain(), "… 1 more changed lines not shown") {
+		if !strings.Contains(d.Plain(), "… 1 more changed line not shown") {
 			t.Errorf("render is missing the truncation note:\n%s", d.Plain())
 		}
 	})
@@ -176,6 +176,20 @@ func TestRenderEdgeCases(t *testing.T) {
 	plain := d.Plain()
 	if !strings.HasSuffix(plain, "\\ No newline at end of file\n") {
 		t.Errorf("render is missing the no-newline note:\n%s", plain)
+	}
+
+	// A change of nothing but the final newline has no lines to show, and the note says it.
+	for _, tc := range []struct{ old, new, note string }{
+		{"a", "a\n", "\\ Newline added at end of file\n"},
+		{"a\n", "a", "\\ Newline removed at end of file\n"},
+	} {
+		d := Text("f", tc.old, tc.new, Options{})
+		if d.Empty() {
+			t.Errorf("%q to %q counts as no change", tc.old, tc.new)
+		}
+		if plain := d.Plain(); !strings.Contains(plain, "newline only") || !strings.HasSuffix(plain, tc.note) {
+			t.Errorf("%q to %q renders as:\n%s", tc.old, tc.new, plain)
+		}
 	}
 
 	if got := (&File{}).StatSummary(); got != "no changes" {

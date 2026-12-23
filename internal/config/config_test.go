@@ -59,7 +59,7 @@ func TestLoadConfigMinimalModelParameters(t *testing.T) {
 		t.Errorf("expected DisplayName 'Muse Spark 1.3 Free', got %s", m.DisplayName())
 	}
 
-	// Test FindModel by Name, ID, or partial query
+	// FindModel accepts a model's ID, its display name or a part of either.
 	ref, err := cfg.FindModel("muse-spark-1.3-contributor-free")
 	if err != nil || ref.Model != "muse-spark-1.3-contributor-free" {
 		t.Errorf("failed FindModel by ID: %v", err)
@@ -110,7 +110,7 @@ func TestConfigResolveModelAndErrors(t *testing.T) {
 		},
 	}
 
-	// Successful resolution
+	// A configured provider and model resolve.
 	p, m, err := cfg.ResolveModel(ModelRef{Provider: "p1", Model: "m1"})
 	if err != nil {
 		t.Fatalf("unexpected error resolving model: %v", err)
@@ -119,13 +119,13 @@ func TestConfigResolveModelAndErrors(t *testing.T) {
 		t.Errorf("unexpected resolution: p=%+v, m=%+v", p, m)
 	}
 
-	// Missing provider
+	// An unknown provider is an error.
 	_, _, err = cfg.ResolveModel(ModelRef{Provider: "nonexistent", Model: "m1"})
 	if err == nil {
 		t.Error("expected error for nonexistent provider, got nil")
 	}
 
-	// Missing model in existing provider
+	// An unknown model of a known provider is an error.
 	_, _, err = cfg.ResolveModel(ModelRef{Provider: "p1", Model: "nonexistent"})
 	if err == nil {
 		t.Error("expected error for nonexistent model, got nil")
@@ -324,6 +324,46 @@ func TestExampleConfigGeminiProvider(t *testing.T) {
 	}
 	if p.WireAPI() != APIGemini {
 		t.Fatalf("expected example gemini provider to use gemini wire api, got %q", p.WireAPI())
+	}
+}
+
+// TestExampleConfigChatCompletionsModelTakesTools checks that the OpenAI model the example config
+// offers over Chat Completions has effort none. Every hmj turn sends tools, and OpenAI's GPT-6
+// Luna takes them on that protocol only without reasoning.
+func TestExampleConfigChatCompletionsModelTakesTools(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatalf("example config must load: %v", err)
+	}
+	models := cfg.Providers["openai-completions"].Models
+	if len(models) == 0 {
+		t.Fatal("expected a model for openai-completions in config.example.json")
+	}
+	for _, m := range models {
+		if m.Effort != "none" || !m.ThinkingEnabled() {
+			t.Errorf("model %s has effort %q and thinking %q, want none sent as its effort", m.ID, m.Effort, m.Thinking)
+		}
+	}
+}
+
+// TestExampleConfigStartsAtStandardSpeed checks that the model a first run starts with is not in
+// fast mode. The starter config is what a first run writes, and most users only add their keys to
+// it, so an option that costs more, as fast mode does, applies only to a model the user picks.
+func TestExampleConfigStartsAtStandardSpeed(t *testing.T) {
+	cfg, err := LoadConfig(filepath.Join("..", "..", "config.example.json"))
+	if err != nil {
+		t.Fatalf("example config must load: %v", err)
+	}
+	ref, err := cfg.DefaultModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, model, err := cfg.ResolveModel(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if model.Speed != "" {
+		t.Errorf("the default model %s has speed %q in config.example.json, want standard speed", ref, model.Speed)
 	}
 }
 
@@ -531,8 +571,8 @@ func TestSecurityWarnings(t *testing.T) {
 	}
 }
 
-// TestLoadConfigModelEffortAndOutputLimit checks that the per-model effort and output limit are read,
-// that an unknown effort is rejected, and that a negative output limit is rejected.
+// TestLoadConfigModelEffortAndOutputLimit checks that the per-model effort and output limit are
+// read, that an unknown effort is rejected, and that a negative output limit is rejected.
 func TestLoadConfigModelEffortAndOutputLimit(t *testing.T) {
 	load := func(t *testing.T, models string) (Config, error) {
 		t.Helper()
@@ -556,6 +596,28 @@ func TestLoadConfigModelEffortAndOutputLimit(t *testing.T) {
 	}
 	if _, err := load(t, `{"id":"m","maxOutputTokens":-1}`); err == nil || !strings.Contains(err.Error(), "maxOutputTokens") {
 		t.Errorf("negative maxOutputTokens: err = %v, want a maxOutputTokens error", err)
+	}
+}
+
+// TestLoadConfigThinkingDisplay checks that thinkingDisplay accepts "titles", defaults to unset, and
+// rejects any other value.
+func TestLoadConfigThinkingDisplay(t *testing.T) {
+	load := func(model string) (Config, error) {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(`{"providers":{"p":{"baseUrl":"https://api.anthropic.com","models":[`+model+`]}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig(path)
+	}
+	cfg, err := load(`{"id":"m","thinkingDisplay":"titles"},{"id":"n"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers["p"].Models; got[0].ThinkingDisplay != "titles" || got[1].ThinkingDisplay != "" {
+		t.Errorf("thinkingDisplay = %q and %q, want titles and unset", got[0].ThinkingDisplay, got[1].ThinkingDisplay)
+	}
+	if _, err := load(`{"id":"m","thinkingDisplay":"full"}`); err == nil || !strings.Contains(err.Error(), "thinkingDisplay") {
+		t.Errorf("err = %v, want an unknown thinkingDisplay", err)
 	}
 }
 
@@ -584,8 +646,8 @@ func TestLoadConfigModelSpeed(t *testing.T) {
 	}
 }
 
-// TestLoadConfigModelThinkingOption checks that thinking accepts "off" and "adaptive", that the default
-// is on, and that any other value is rejected.
+// TestLoadConfigModelThinkingOption checks that thinking accepts "off" and "adaptive", that the
+// default is on, and that any other value is rejected.
 func TestLoadConfigModelThinkingOption(t *testing.T) {
 	load := func(t *testing.T, models string) (Config, error) {
 		t.Helper()

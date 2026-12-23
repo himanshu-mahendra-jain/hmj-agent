@@ -25,7 +25,7 @@ func unsavableManager(t *testing.T, names ...string) *session.SessionManager {
 	sm := session.LoadSessionManager(filepath.Join(blocker, "sessions"), config.ModelRef{Provider: "p", Model: "m1"})
 	sm.Rename(sm.ActiveID, names[0])
 	for _, n := range names[1:] {
-		sm.New(n)
+		newConversation(t, sm, n)
 	}
 	return sm
 }
@@ -56,7 +56,7 @@ func TestCommandsReportSaveFailures(t *testing.T) {
 	}{
 		{"new", func(sm *session.SessionManager) error { return HandleNew(sm) }},
 		{"models", func(sm *session.SessionManager) error { return HandleModels(twoModelConfig(), sm, lines("2\n")) }},
-		{"resume", func(sm *session.SessionManager) error { return HandleResume(config.Config{}, sm, lines("1\n")) }},
+		{"resume", func(sm *session.SessionManager) error { return HandleResume(sm, lines("1\n")) }},
 		{"rename", func(sm *session.SessionManager) error {
 			var msgs []string
 			_, err := resumeCallbacks(sm, &msgs).OnRename(resumeItem(sm, "first"), "renamed")
@@ -110,13 +110,13 @@ func resumeItem(sm *session.SessionManager, name string) terminal.SelectItem {
 func TestSelectorsEndedByEOFCancel(t *testing.T) {
 	useAccessibility(t)
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "p", Model: "m1"})
-	sm.New("second")
+	newConversation(t, sm, "second")
 	active := sm.ActiveID
 
 	var errModels, errResume error
 	captureOutput(t, func() {
 		errModels = HandleModels(twoModelConfig(), sm, lines(""))
-		errResume = HandleResume(config.Config{}, sm, lines(""))
+		errResume = HandleResume(sm, lines(""))
 	})
 	if errModels != nil || errResume != nil {
 		t.Errorf("errors = %v, %v; want both menus cancelled without an error", errModels, errResume)
@@ -161,11 +161,11 @@ func TestHandleModelsSelectsByProviderWithLeadingDigits(t *testing.T) {
 }
 
 // TestHandleHealthWithoutModels checks that a health check of a config without models
-// says so instead of probing.
+// says so instead of probing, and does not report the config as healthy.
 func TestHandleHealthWithoutModels(t *testing.T) {
 	var out strings.Builder
-	if err := HandleHealthTo(config.Config{}, chat.NewClient(config.Config{}), &out); err != nil {
-		t.Fatal(err)
+	if HandleHealthTo(config.Config{}, chat.NewClient(config.Config{}), &out) {
+		t.Error("a config without models was reported healthy")
 	}
 	if !strings.Contains(out.String(), "no models configured") {
 		t.Errorf("output = %q", out.String())
@@ -173,7 +173,7 @@ func TestHandleHealthWithoutModels(t *testing.T) {
 }
 
 // TestHandleModelsShowsEffort checks that each model in the /models list names the effort its
-// requests carry.
+// requests are sent with.
 func TestHandleModelsShowsEffort(t *testing.T) {
 	useAccessibility(t)
 	cfg := config.Config{Providers: map[string]config.Provider{

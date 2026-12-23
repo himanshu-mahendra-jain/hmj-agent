@@ -13,18 +13,18 @@ func DelGlyph() string { return Style("-", pal.MarkDel...) }
 // RemovedBlock paints whole removed text on a solid red block.
 func RemovedBlock(s string) string { return Style(s, pal.removedBlock...) }
 
-// RemovedLine renders a full-row deletion with dark red background (#5f0000).
+// RemovedLine renders a full-row deletion on the palette's removed-row background.
 func RemovedLine(num, glyph, body string) string {
 	return renderRow(num, glyph, body, "-", pal.MarkDel, pal.removedRow)
 }
 
-// AddedLine renders a full-row addition with subtle dark charcoal background (#1c1c1c).
+// AddedLine renders a full-row addition on the palette's added-row background.
 func AddedLine(num, glyph, body string) string {
 	return renderRow(num, glyph, body, "+", pal.MarkAdd, pal.addedRow)
 }
 
 // renderRow lays out one diff row. The glyph falls back to fallback when empty, so every
-// row carries its +/- marker with or without colour.
+// row has its +/- marker with or without colour.
 func renderRow(num, glyph, body, fallback string, mark []string, row rowStyle) string {
 	cleanNum := strings.TrimRight(StripANSI(num), " ")
 	cleanGlyph := strings.TrimSpace(StripANSI(glyph))
@@ -56,6 +56,14 @@ func DiffHeader(path, stats string) string {
 	return fmt.Sprintf("%s %s %s", FilePath(path), sep, stats)
 }
 
+// lineWord returns the noun for a count of n lines.
+func lineWord(n int) string {
+	if n == 1 {
+		return "line"
+	}
+	return "lines"
+}
+
 // FormatDiffStats formats change stats as "+A / -R lines" with +A in green and -R in red.
 func FormatDiffStats(added, removed int) string {
 	if Accessibility() {
@@ -63,9 +71,9 @@ func FormatDiffStats(added, removed int) string {
 		case added == 0 && removed == 0:
 			return "[no changes]"
 		case removed == 0:
-			return fmt.Sprintf("[+%d lines]", added)
+			return fmt.Sprintf("[+%d %s]", added, lineWord(added))
 		case added == 0:
-			return fmt.Sprintf("[-%d lines]", removed)
+			return fmt.Sprintf("[-%d %s]", removed, lineWord(removed))
 		default:
 			return fmt.Sprintf("[+%d / -%d lines]", added, removed)
 		}
@@ -75,9 +83,9 @@ func FormatDiffStats(added, removed int) string {
 		case added == 0 && removed == 0:
 			return "no changes"
 		case removed == 0:
-			return fmt.Sprintf("+%d lines", added)
+			return fmt.Sprintf("+%d %s", added, lineWord(added))
 		case added == 0:
-			return fmt.Sprintf("-%d lines", removed)
+			return fmt.Sprintf("-%d %s", removed, lineWord(removed))
 		default:
 			return fmt.Sprintf("+%d / -%d lines", added, removed)
 		}
@@ -86,9 +94,9 @@ func FormatDiffStats(added, removed int) string {
 	case added == 0 && removed == 0:
 		return Muted("no changes")
 	case removed == 0:
-		return fmt.Sprintf("%s lines", Added(fmt.Sprintf("+%d", added)))
+		return fmt.Sprintf("%s %s", Added(fmt.Sprintf("+%d", added)), lineWord(added))
 	case added == 0:
-		return fmt.Sprintf("%s lines", Removed(fmt.Sprintf("-%d", removed)))
+		return fmt.Sprintf("%s %s", Removed(fmt.Sprintf("-%d", removed)), lineWord(removed))
 	default:
 		return fmt.Sprintf("%s / %s lines", Added(fmt.Sprintf("+%d", added)), Removed(fmt.Sprintf("-%d", removed)))
 	}

@@ -50,7 +50,7 @@ func TestConvertMessagesToAnthropic(t *testing.T) {
 		t.Fatal("expected anthropic messages")
 	}
 
-	// Verify tools conversion
+	// The tools are converted to Anthropic's format.
 	tDefs := []ToolDefinition{
 		{
 			Type: "function",
@@ -145,28 +145,21 @@ func TestAnthropicAccumulator(t *testing.T) {
 		}
 	}
 
-	// 1. message_start
 	mustHandle("message_start", `{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":2}}}`, nil)
 
-	// 2. content_block_start (text)
 	mustHandle("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text"}}`, nil)
 
-	// 3. content_block_delta (text_delta)
 	var streamedText strings.Builder
 	mustHandle("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello world"}}`, func(token string) {
 		streamedText.WriteString(token)
 	})
 
-	// 4. content_block_start (tool_use)
 	mustHandle("content_block_start", `{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_anthro","name":"run_command"}}`, nil)
 
-	// 5. content_block_delta (input_json_delta)
 	mustHandle("content_block_delta", `{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"ls\"}"}}`, nil)
 
-	// 6. message_delta
 	mustHandle("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}`, nil)
 
-	// 7. message_stop
 	mustHandle("message_stop", `{"type":"message_stop"}`, nil)
 
 	msg, usage := acc.result()

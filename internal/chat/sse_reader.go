@@ -18,13 +18,17 @@ var sseBufferPool = sync.Pool{
 	},
 }
 
-// ReadSSE scans an SSE stream delivering (eventType, data) pairs.
+// maxSSELineBytes is the longest line of a stream that is read. One line can be a whole item, such
+// as a tool call that writes a large file or the encrypted reasoning of a long step.
+const maxSSELineBytes = 64 << 20
+
+// ReadSSE reads an SSE stream and passes each event's type and data to onEvent.
 func ReadSSE(r io.Reader, onEvent func(eventType, data string) error) error {
 	bufPtr := sseBufferPool.Get().(*[]byte)
 	defer sseBufferPool.Put(bufPtr)
 
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(*bufPtr, 4*1024*1024)
+	scanner.Buffer(*bufPtr, maxSSELineBytes)
 
 	var (
 		eventType string
@@ -40,8 +44,9 @@ func ReadSSE(r io.Reader, onEvent func(eventType, data string) error) error {
 					return err
 				}
 				data.Reset()
-				eventType = ""
 			}
+			// An event without data is dropped, and its type does not carry over to the next.
+			eventType = ""
 			continue
 		}
 

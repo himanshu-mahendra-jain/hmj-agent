@@ -2,7 +2,7 @@ package tools
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -46,9 +46,10 @@ func cachedFetch(rawURL string) (cachedPage, bool) {
 }
 
 // storeFetch keeps the text fetched from u for later calls, unless u is on this machine or the
-// local network, whose pages change as you work on them.
+// local network, whose pages change as you work on them. A text over maxCachedBytes is not kept
+// either: making room for it would remove every other page, and then the text itself.
 func storeFetch(u *url.URL, text string, notes []string) {
-	if isLocalHost(u.Hostname()) {
+	if isLocalHost(u.Hostname()) || len(text) > maxCachedBytes {
 		return
 	}
 	pageCacheMu.Lock()
@@ -89,7 +90,8 @@ func (p cachedPage) ageNote() string {
 // or .localhost.
 func isLocalHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 	}
 	if !strings.Contains(host, ".") {

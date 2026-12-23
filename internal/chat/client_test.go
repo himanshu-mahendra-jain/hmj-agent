@@ -403,9 +403,9 @@ func TestParseRateLimitHint(t *testing.T) {
 	}
 }
 
-// TestStreamChatHonorsBodyHintOn429 verifies that a 429 whose body carries a
-// human-readable reset hint (no Retry-After header) triggers a retry that waits
-// the exact hinted window instead of the naive backoff schedule.
+// TestStreamChatHonorsBodyHintOn429 verifies that a 429 whose body has a
+// human-readable reset hint, and no Retry-After header, is retried after the
+// hinted wait instead of the backoff schedule.
 func TestStreamChatHonorsBodyHintOn429(t *testing.T) {
 	var requestCount atomic.Int32
 	var firstRequestAt time.Time
@@ -483,6 +483,11 @@ func TestParseRetryAfterMatrix(t *testing.T) {
 		{"-5", 0},
 		{"2", 2 * time.Second},
 		{"3600", time.Hour},
+		{"86400", 24 * time.Hour},
+		{"86401", 0},
+		{"9223372036854775807", 0}, // would overflow as a duration
+		{"99999999999999999999", 0},
+		{"Fri, 31 Dec 9999 23:59:59 GMT", 0},
 	}
 	for _, tc := range cases {
 		got := chat.ParseRetryAfterHeader(tc.in)
@@ -624,7 +629,7 @@ func TestStreamChatAnthropicBadEventsSurfaceError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// Send message_start with invalid JSON for the message payload
+		// The message_start event has a message that is not an object.
 		fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":\"not-an-object\"}\n\n")
 	}))
 	defer server.Close()
@@ -817,7 +822,7 @@ func TestStreamChatLegacyCompletions(t *testing.T) {
 		t.Errorf("expected auth Bearer test-key-123, got %s", receivedAuth)
 	}
 
-	// Verify request body had legacy structure
+	// The request body has the Chat Completions fields.
 	var parsedBody map[string]any
 	if err := json.Unmarshal(receivedBody, &parsedBody); err != nil {
 		t.Fatalf("failed to unmarshal request body: %v", err)
@@ -829,7 +834,6 @@ func TestStreamChatLegacyCompletions(t *testing.T) {
 		t.Errorf("expected stream=true, got %v", parsedBody["stream"])
 	}
 
-	// Verify streaming output
 	if reasoningBuilder.String() != "Thinking..." {
 		t.Errorf("expected reasoning 'Thinking...', got %q", reasoningBuilder.String())
 	}
@@ -935,8 +939,8 @@ func TestStreamChatAnthropicMessages(t *testing.T) {
 		t.Errorf("expected anthropic-version 2026-10-21, got %s", receivedVer)
 	}
 
-	// Verify request payload hoisted system prompt (as a content block with a
-	// prompt-caching breakpoint) and formatted tools
+	// The request has the system prompt as a content block with a
+	// prompt-caching breakpoint, and the tools in Anthropic's format.
 	var reqObj struct {
 		Model  string `json:"model"`
 		System []struct {
@@ -973,7 +977,6 @@ func TestStreamChatAnthropicMessages(t *testing.T) {
 		t.Errorf("unexpected anthropic tools: %+v", reqObj.Tools)
 	}
 
-	// Verify accumulated output
 	if reasoningBuilder.String() != "Analyzing code..." {
 		t.Errorf("expected reasoning 'Analyzing code...', got %q", reasoningBuilder.String())
 	}

@@ -36,7 +36,7 @@ func TestEditFileEditsApplyInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !strings.HasPrefix(out, "successfully made 4 edits (5 replacement(s)) in "+path) {
+	if !strings.HasPrefix(out, "made 4 edits (5 replacement(s)) in "+path) {
 		t.Errorf("result = %q", out)
 	}
 	got, _ := os.ReadFile(path)
@@ -111,7 +111,7 @@ func TestEditFileSkipsAnEditThatChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if !strings.HasPrefix(out, "successfully made 2 edits (2 replacement(s)) in "+path) {
+	if !strings.HasPrefix(out, "made 2 edits (2 replacement(s)) in "+path) {
 		t.Errorf("result = %q", out)
 	}
 	if !strings.Contains(out, "[note: edits 1 and 3 of 4 changed nothing, as old_string and new_string are identical]") {
@@ -175,5 +175,44 @@ func TestPreviewEditMatchesTheEdit(t *testing.T) {
 
 	if _, _, err := PreviewEdit(mustJSON(t, map[string]any{"path": path, "old_string": "absent", "new_string": "x"})); err == nil {
 		t.Error("PreviewEdit of an edit that fails returned no error")
+	}
+}
+
+// TestEditFileRefusesAnOversizedResult checks that an edit that would grow the file past what
+// edit_file reads is refused before the text is built, with exact and with flexible matches, and
+// that the edit before it is not kept.
+func TestEditFileRefusesAnOversizedResult(t *testing.T) {
+	content := "start\n" + strings.Repeat("  a\n", 20_000)
+	path := writeEditTarget(t, content)
+	long := strings.Repeat("b", 1000) // 20,000 times this is over 10MB
+	for _, old := range []string{"  a", "a "} {
+		args := mustJSON(t, map[string]any{"path": path, "ignore_whitespace": true, "edits": []map[string]any{
+			{"old_string": "start", "new_string": "begin"},
+			{"old_string": old, "new_string": long, "replace_all": true},
+		}})
+		_, err := (&EditFileTool{}).Execute(context.Background(), args)
+		if err == nil || !strings.Contains(err.Error(), "edit 2 of 2") || !strings.Contains(err.Error(), "too large (>10MB)") {
+			t.Errorf("replacing %q: err = %v, want the second edit refused for its size", old, err)
+		}
+		if _, _, err := PreviewEdit(args); err == nil {
+			t.Errorf("replacing %q: PreviewEdit made the oversized text", old)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != content {
+			t.Errorf("replacing %q changed the file: %d bytes, %v", old, len(data), err)
+		}
+	}
+}
+
+// TestEditFileReplacesEveryFlexibleMatch checks that replacing several matches that differ from
+// old_string in their whitespace keeps the text before, between and after them.
+func TestEditFileReplacesEveryFlexibleMatch(t *testing.T) {
+	path := writeEditTarget(t, "first\n  a\nmiddle\n\ta\n    a\nlast")
+	if _, err := (&EditFileTool{}).Execute(context.Background(), mustJSON(t, map[string]any{
+		"path": path, "old_string": "a ", "new_string": "long text", "replace_all": true, "ignore_whitespace": true,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "first\nlong text\nmiddle\nlong text\nlong text\nlast" {
+		t.Errorf("the file has %q, %v", data, err)
 	}
 }

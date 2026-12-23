@@ -2,8 +2,8 @@ package theme
 
 import "testing"
 
-// TestSetAccessibilityOverridesEnvironment checks that forcing accessibility on wins over the cached
-// environment value, and that turning it off again leaves the environment decision in place.
+// TestSetAccessibilityOverridesEnvironment checks that forcing accessibility on overrides the
+// cached environment value, and that turning the override off falls back to it.
 func TestSetAccessibilityOverridesEnvironment(t *testing.T) {
 	t.Cleanup(func() { SetAccessibility(false) })
 

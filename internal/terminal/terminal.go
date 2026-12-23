@@ -73,6 +73,7 @@ func Restore() {
 	termiosMu.Lock()
 	defer termiosMu.Unlock()
 	DisableBracketedPaste()
+	RestoreWindowTitle()
 	if isTerminal(os.Stdout.Fd()) {
 		os.Stdout.WriteString("\x1b[?25h")
 	}

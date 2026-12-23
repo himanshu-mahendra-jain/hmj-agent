@@ -16,18 +16,20 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-// HandleHealth executes a concurrent, token-frugal health check across all configured
-// providers and models and prints a status table.
-func HandleHealth(cfg config.Config, client *chat.Client) error {
-	return HandleHealthTo(cfg, client, os.Stdout)
+// HandleHealth checks every configured model at the same time, with requests that use few
+// tokens, and prints a status table.
+func HandleHealth(cfg config.Config, client *chat.Client) {
+	HandleHealthTo(cfg, client, os.Stdout)
 }
 
-// HandleHealthTo executes the health check and writes the formatted output to out.
-func HandleHealthTo(cfg config.Config, client *chat.Client, out io.Writer) error {
+// HandleHealthTo executes the health check, writes the formatted output to out and reports
+// whether every configured model answered healthy. That is false for a config without models
+// and for a check that was cancelled, because neither has shown a model that works.
+func HandleHealthTo(cfg config.Config, client *chat.Client, out io.Writer) bool {
 	models := cfg.AllModels()
 	if len(models) == 0 {
 		fmt.Fprintln(out, theme.Note("no models configured"))
-		return nil
+		return false
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -49,7 +51,7 @@ func HandleHealthTo(cfg config.Config, client *chat.Client, out io.Writer) error
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		fmt.Fprintln(out, "\n"+theme.Caution("health check cancelled"))
-		return nil
+		return false
 	}
 
 	slices.SortStableFunc(results, compareHealthResults)
@@ -82,10 +84,10 @@ func HandleHealthTo(cfg config.Config, client *chat.Client, out io.Writer) error
 	)
 	fmt.Fprintf(out, "%s %s\n\n",
 		theme.Hint("token efficiency:"),
-		theme.Muted(fmt.Sprintf("~2 tokens per model (~%d tokens total, zero workspace guidelines sent)", 2*total)),
+		theme.Muted("a one-character prompt and at most 16 output tokens per model, no workspace guidelines sent"),
 	)
 
-	return nil
+	return healthyCount == total
 }
 
 // compareHealthResults orders healthy models first (lowest latency first), then
@@ -99,7 +101,7 @@ func compareHealthResults(a, b chat.ModelHealthResult) int {
 		}
 		return 1
 	}
-	// For healthy models, lowest latency first
+	// Healthy models are ordered by latency, lowest first.
 	if aHealthy && bHealthy {
 		if a.Latency != b.Latency {
 			if a.Latency < b.Latency {
@@ -108,7 +110,7 @@ func compareHealthResults(a, b chat.ModelHealthResult) int {
 			return 1
 		}
 	}
-	// For non-healthy models, group by provider and model
+	// The others are ordered by provider and model.
 	if a.Ref.Provider != b.Ref.Provider {
 		return strings.Compare(a.Ref.Provider, b.Ref.Provider)
 	}

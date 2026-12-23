@@ -32,9 +32,10 @@ func StripControls(s string) string {
 		case r == '\t' || r == '\n':
 			b.WriteRune(r)
 		case r == '\r':
-			// drop: line rewriting is never intended in captured output
+			// A carriage return is dropped, because captured output never means to rewrite its
+			// line.
 		case r < 0x20, r >= 0x7f && r <= 0x9f:
-			// drop other controls
+			// Every other control character is dropped.
 		default:
 			b.WriteRune(r)
 		}
@@ -94,9 +95,9 @@ func showBidiControls(s string) string {
 	return b.String()
 }
 
-// StripANSI removes ANSI/VT100 escape sequences from s. Text copied out of
-// terminal output carries colour codes that would corrupt cursor tracking and
-// visible-width maths, so it must be scrubbed before being echoed or measured.
+// StripANSI removes ANSI/VT100 escape sequences from s. Text copied out of terminal output has
+// colour codes that would corrupt cursor tracking and visible-width maths, so they must be
+// removed before the text is echoed or measured.
 func StripANSI(s string) string {
 	if !strings.ContainsRune(s, 0x1b) {
 		return s
@@ -109,7 +110,7 @@ func StripANSI(s string) string {
 			i++ // consume ESC
 			switch {
 			case s[i] == '[':
-				// CSI: ESC [ <params> <final byte 0x40–0x7E>
+				// A CSI sequence is ESC [, its parameters and a final byte from 0x40 to 0x7E.
 				i++
 				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
 					i++
@@ -118,9 +119,10 @@ func StripANSI(s string) string {
 					i++ // consume final byte
 				}
 			case s[i] == ']' || s[i] == 'P' || s[i] == 'X' || s[i] == '^' || s[i] == '_':
-				// OSC: ESC ] ... ST (BEL 0x07 or ESC \). DCS (ESC P), SOS (ESC X), PM (ESC ^)
-				// and APC (ESC _) are strings to ST as well, so their payload, such as a
-				// DECRQSS query or a kitty graphics command, is dropped with them.
+				// An OSC string is ESC ] up to ST (BEL 0x07 or ESC \). DCS (ESC P),
+				// SOS (ESC X), PM (ESC ^) and APC (ESC _) are strings to ST as well, so their
+				// payload, such as a DECRQSS query or a kitty graphics command, is dropped
+				// with them.
 				osc := s[i] == ']'
 				i++
 				for i < len(s) {
@@ -135,7 +137,7 @@ func StripANSI(s string) string {
 					i++
 				}
 			default:
-				// Two-char sequence: ESC <char>
+				// Any other sequence is ESC and one character.
 				i++
 			}
 			continue

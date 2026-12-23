@@ -23,27 +23,31 @@ type binaryKind struct {
 	name  string
 	// hint says how to look inside, with %s for the file's path.
 	hint string
+	// textMagic marks a signature that a text file may also begin with, such as a list whose
+	// first word is "MZ". The file must then also have a NUL byte near its start, as the header
+	// of every real one does.
+	textMagic bool
 }
 
 // binaryKinds are checked in order against a file's start.
 var binaryKinds = []binaryKind{
-	{"\x89PNG\r\n\x1a\n", "PNG image", ""},
-	{"\xff\xd8\xff", "JPEG image", ""},
-	{"GIF87a", "GIF image", ""},
-	{"GIF89a", "GIF image", ""},
-	{"PK\x03\x04", "ZIP archive", "list its files with run_command: unzip -l %s"},
-	{"PK\x05\x06", "empty ZIP archive", ""},
-	{"\x7fELF", "ELF binary (executable or shared library)", "inspect it with run_command: file %s; readelf -h %s; nm -D --defined-only %s"},
-	{"%PDF-", "PDF document", "extract its text with run_command, if poppler is installed: pdftotext %s - | head -200"},
-	{"SQLite format 3\x00", "SQLite database", "query it with run_command: sqlite3 %s .tables"},
-	{"\xca\xfe\xba\xbe", "Java class file", "disassemble it with run_command: javap -c -p %s"},
-	{"dex\n", "Android DEX file", "dump it with run_command: dexdump -h %s (Android build tools)"},
-	{"\x1f\x8b", "gzip archive", "list or read it with run_command: tar -tzf %s, or zcat %s | head"},
-	{"\xfd7zXZ\x00", "xz archive", "list it with run_command: tar -tJf %s"},
-	{"7z\xbc\xaf\x27\x1c", "7-Zip archive", ""},
-	{"MZ", "Windows executable", "inspect it with run_command: file %s"},
-	{"\xff\xfe", "UTF-16 text (little-endian)", "convert it with run_command: iconv -f UTF-16 -t UTF-8 %s | head -200"},
-	{"\xfe\xff", "UTF-16 text (big-endian)", "convert it with run_command: iconv -f UTF-16 -t UTF-8 %s | head -200"},
+	{magic: "\x89PNG\r\n\x1a\n", name: "PNG image"},
+	{magic: "\xff\xd8\xff", name: "JPEG image"},
+	{magic: "GIF87a", name: "GIF image"},
+	{magic: "GIF89a", name: "GIF image"},
+	{magic: "PK\x03\x04", name: "ZIP archive", hint: "list its files with run_command: unzip -l %s"},
+	{magic: "PK\x05\x06", name: "empty ZIP archive"},
+	{magic: "\x7fELF", name: "ELF binary (executable or shared library)", hint: "inspect it with run_command: file %s; readelf -h %s; nm -D --defined-only %s"},
+	{magic: "%PDF-", name: "PDF document", hint: "extract its text with run_command, if poppler is installed: pdftotext %s - | head -200"},
+	{magic: "SQLite format 3\x00", name: "SQLite database", hint: "query it with run_command: sqlite3 %s .tables"},
+	{magic: "\xca\xfe\xba\xbe", name: "Java class file", hint: "disassemble it with run_command: javap -c -p %s"},
+	{magic: "dex\n", name: "Android DEX file", hint: "dump it with run_command: dexdump -h %s (Android build tools)", textMagic: true},
+	{magic: "\x1f\x8b", name: "gzip archive", hint: "list or read it with run_command: tar -tzf %s, or zcat %s | head"},
+	{magic: "\xfd7zXZ\x00", name: "xz archive", hint: "list it with run_command: tar -tJf %s"},
+	{magic: "7z\xbc\xaf\x27\x1c", name: "7-Zip archive"},
+	{magic: "MZ", name: "Windows executable", hint: "inspect it with run_command: file %s", textMagic: true},
+	{magic: "\xff\xfe", name: "UTF-16 text (little-endian)", hint: "convert it with run_command: iconv -f UTF-16 -t UTF-8 %s | head -200"},
+	{magic: "\xfe\xff", name: "UTF-16 text (big-endian)", hint: "convert it with run_command: iconv -f UTF-16 -t UTF-8 %s | head -200"},
 }
 
 // zipKinds names ZIP archives by extension, since APKs, JARs and Office files are all ZIPs.
@@ -140,12 +144,12 @@ func quoteStart(head []byte) string {
 	return strconv.Quote(string(head[:end]))
 }
 
-// detectBinary reports whether head is the start of a binary file, and which kind when known.
-// A file is binary when it starts with a known signature, holds a NUL byte, or is not UTF-8
+// detectBinary reports whether head is the start of a binary file, and which kind when known. A
+// file is binary when it starts with a known signature, contains a NUL byte, or is not UTF-8
 // and is mostly control characters; text in a legacy 8-bit encoding stays text.
 func detectBinary(head []byte) (binaryKind, bool) {
 	for _, k := range binaryKinds {
-		if bytes.HasPrefix(head, []byte(k.magic)) {
+		if bytes.HasPrefix(head, []byte(k.magic)) && (!k.textMagic || bytes.IndexByte(head, 0) >= 0) {
 			return k, true
 		}
 	}
@@ -187,7 +191,7 @@ func readHead(absPath string, n int) ([]byte, error) {
 	return head[:m], nil
 }
 
-// shellQuote quotes s for a POSIX shell when it holds anything but safe characters.
+// shellQuote quotes s for a POSIX shell when it contains anything but safe characters.
 func shellQuote(s string) string {
 	if s != "" && strings.IndexFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:@~", r))

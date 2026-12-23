@@ -17,7 +17,8 @@ import (
 	"hmj-agent/v2/internal/tools"
 )
 
-// secretEchoTool returns its own arguments, so a secret the model passes in lands in a tool result.
+// secretEchoTool returns its own arguments, so a secret the model passes in ends up in a tool
+// result.
 type secretEchoTool struct{}
 
 func (secretEchoTool) Name() string { return "echo_tool" }
@@ -75,12 +76,12 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 	conv := sm.Active()
 
 	cfg := mockAgentConfig(server.URL)
-	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{secretEchoTool{}})
+	runner := agent.NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{secretEchoTool{}})
 	if err := runner.Run(context.Background(), conv, "use my key "+secret); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// In memory: the tool result carries the real secret, verbatim.
+	// In memory, the tool result has the real secret, verbatim.
 	var toolOutput string
 	for _, m := range conv.Messages {
 		if m.Role == "tool" {

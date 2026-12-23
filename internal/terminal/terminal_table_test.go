@@ -162,12 +162,12 @@ func TestThreeAndMoreColumnTableWrapping(t *testing.T) {
 		t.Fatalf("missing 'Memory' or 'Management' in rendered output:\n%s", rendered)
 	}
 
-	// 2. Multi-line rows must have horizontal dividers between data rows
+	// Rows that wrap must have horizontal dividers between data rows.
 	if !strings.Contains(rendered, "├") || !strings.Contains(rendered, "┼") || !strings.Contains(rendered, "┤") {
 		t.Fatalf("expected multi-line table to have row dividers, got:\n%s", rendered)
 	}
 
-	// 3. Check that lines wrap within bounds and every row has valid borders
+	// Every line must fit the width and have its borders.
 	tableRows := strings.Split(strings.TrimSpace(rendered), "\n")
 	for idx, row := range tableRows {
 		width := VisibleWidth(row)
@@ -183,10 +183,10 @@ func TestMarkdownStreamerAndEdgeCases(t *testing.T) {
 		out.WriteString(chunk)
 	})
 
-	// 1. Regular text streamed
+	// Ordinary text is written as it comes.
 	streamer.Write("Normal line before table\n")
 
-	// 2. Stream table rows chunk by chunk
+	// Table rows are streamed one chunk at a time.
 	streamer.Write("| Col A | Col B |\n")
 	streamer.Write("| --- | --- |\n")
 	streamer.Write("| cell 1<br/>break | cell 2 with a verylongwordthatwillbebrokenacrosslinesbywrapcell |\n")
@@ -201,7 +201,7 @@ func TestMarkdownStreamerAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected table content in output, got:\n%s", res)
 	}
 
-	// 3. Incomplete / invalid table rows streamed
+	// Rows that do not form a table are streamed.
 	out.Reset()
 	streamer = NewMarkdownStreamer(func(chunk string) {
 		out.WriteString(chunk)
@@ -213,7 +213,7 @@ func TestMarkdownStreamerAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected unclosed table line in output, got:\n%s", out.String())
 	}
 
-	// 4. Pending table at Flush
+	// A table is still pending when Flush is called.
 	out.Reset()
 	streamer = NewMarkdownStreamer(func(chunk string) {
 		out.WriteString(chunk)
@@ -225,7 +225,7 @@ func TestMarkdownStreamerAndEdgeCases(t *testing.T) {
 	}
 }
 
-// A separator line that is just "|" must be rejected, not panic on slicing.
+// A separator line that is only "|" must be rejected, not panic on slicing.
 func TestParseMarkdownTableLonePipeSeparator(t *testing.T) {
 	for _, sep := range []string{"|", "  |  "} {
 		if _, ok := ParseMarkdownTable([]string{"| a | b |", sep, "| 1 | 2 |"}); ok {

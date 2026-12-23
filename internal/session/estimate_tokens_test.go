@@ -20,7 +20,7 @@ func TestEstimateTokensUsesReportedPromptSize(t *testing.T) {
 		t.Errorf("with baseline: estimate = %d, want 1000 + 8/4", got)
 	}
 
-	// Compaction rewrites the transcript, so the reported size no longer applies.
+	// Compaction rewrites the transcript, so the reported size does not apply to it.
 	if err := conv.ApplyCompaction(summaryMessage("summary"), len(conv.Messages)); err != nil {
 		t.Fatal(err)
 	}

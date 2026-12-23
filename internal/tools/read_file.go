@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"hmj-agent/v2/internal/chat"
@@ -205,7 +207,7 @@ func readTextFile(in readFileInput, absPath string) (string, error) {
 		return "", err
 	}
 	if info.Size() == 0 {
-		return "[empty file]", nil
+		return readUnsizedFile(in, absPath, info)
 	}
 
 	file, err := os.Open(absPath)
@@ -213,7 +215,51 @@ func readTextFile(in readFileInput, absPath string) (string, error) {
 		return "", err
 	}
 	defer file.Close()
+	return selectLines(in, file), nil
+}
 
+// unsizedReadTimeout is how long readUnsizedFile waits for a file that has nothing to read yet.
+const unsizedReadTimeout = 5 * time.Second
+
+// readUnsizedFile reads a file whose size is reported as 0. That is an empty file or a file the
+// kernel writes as it is read, like those under /proc: such a file reports 0 whatever it contains,
+// so only reading it tells the two apart. It is read whole, up to MaxReadableFileSize, and
+// checked for binary content like any other file.
+func readUnsizedFile(in readFileInput, absPath string, info os.FileInfo) (string, error) {
+	// A named pipe or a device reports 0 as well, and opening or reading one can wait forever.
+	if !info.Mode().IsRegular() {
+		return "[empty file]", nil
+	}
+	file, err := os.Open(absPath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	// A few of the kernel's files wait for data that may never come, /proc/kmsg for one, and
+	// the deadline ends that wait. A file whose reads never wait takes no deadline, which
+	// ErrNoDeadline says.
+	if err := file.SetReadDeadline(time.Now().Add(unsizedReadTimeout)); err != nil && !errors.Is(err, os.ErrNoDeadline) {
+		return "", err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxReadableFileSize+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) == 0 {
+		return "[empty file]", nil
+	}
+	if len(data) > MaxReadableFileSize {
+		return "", fmt.Errorf("file is too large (>10MB): %s", in.Path)
+	}
+	if desc, ok := describeBinary(in.Path, absPath, data[:min(len(data), binarySniffBytes)], int64(len(data))); ok {
+		return desc, nil
+	}
+	return selectLines(in, bytes.NewReader(data)), nil
+}
+
+// selectLines returns the lines in asks for from the text read from r, numbered and capped as
+// read_file documents, with a trailer when more lines follow.
+func selectLines(in readFileInput, r io.Reader) string {
 	offset := in.Offset
 	if offset <= 0 {
 		offset = 1
@@ -225,10 +271,10 @@ func readTextFile(in readFileInput, absPath string) (string, error) {
 	if requested <= 0 {
 		requested = MaxReadFileLines
 	}
-	selected, totalLines := readLineRange(file, offset, requested)
+	selected, totalLines := readLineRange(r, offset, requested)
 
 	if offset > totalLines {
-		return fmt.Sprintf("file has %d lines (requested offset %d)", totalLines, offset), nil
+		return fmt.Sprintf("file has %d lines (requested offset %d)", totalLines, offset)
 	}
 
 	numberFrom := 0
@@ -249,7 +295,7 @@ func readTextFile(in readFileInput, absPath string) (string, error) {
 	case lastShown < totalLines && (in.Limit <= 0 || len(kept) < len(selected)):
 		out += fmt.Sprintf("\n--- truncated: showing lines %d-%d of %d; call read_file again with offset=%d ---", offset, lastShown, totalLines, lastShown+1)
 	}
-	return out, nil
+	return out
 }
 
 // capLinesToBytes returns the longest prefix of lines whose text fits in limit bytes. When
@@ -281,7 +327,8 @@ func lineNumberPrefixLen(n int) int {
 	return max(len(strconv.Itoa(n)), 4) + 3
 }
 
-// TruncateToBytes returns the longest prefix of s that is at most n bytes and ends on a rune boundary.
+// TruncateToBytes returns the longest prefix of s that is at most n bytes and ends on a rune
+// boundary.
 func TruncateToBytes(s string, n int) string {
 	if len(s) <= n {
 		return s

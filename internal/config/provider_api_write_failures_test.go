@@ -29,8 +29,8 @@ func TestSetProviderAPIRefusesBadRewrites(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.wantErr)
 			}
-			// Regression: a config that failed to parse for its own reasons used to be reported
-			// as one whose provider already sets "api".
+			// A config that fails to parse for its own reasons must not be reported as one whose
+			// provider already sets "api".
 			if errors.Is(err, ErrProviderAPISet) {
 				t.Errorf("err = %v, wrongly blames an existing api member", err)
 			}
@@ -64,8 +64,8 @@ func TestSetProviderAPIUnwritableDirectory(t *testing.T) {
 }
 
 // TestCreateStarterConfigRefusesFileItCannotMakePrivate checks that an existing empty file whose
-// mode cannot be changed to 0600 is not filled with the starter config (which holds an API key
-// placeholder the user fills in). /dev/null is such a file for anyone but root.
+// mode cannot be changed to 0600 is not filled with the starter config, which has a placeholder for
+// the API key that the user fills in. /dev/null is such a file for anyone but root.
 func TestCreateStarterConfigRefusesFileItCannotMakePrivate(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root may change the mode of /dev/null")

@@ -9,6 +9,7 @@ import (
 
 	"hmj-agent/v2/internal/chat"
 	"hmj-agent/v2/internal/session"
+	"hmj-agent/v2/internal/tools"
 )
 
 // TestFailedStepStillPrintsTheTurnFooter checks that a turn whose second request fails still
@@ -19,7 +20,7 @@ func TestFailedStepStillPrintsTheTurnFooter(t *testing.T) {
 		toolCallReply("teleport", `{"to":"mars"}`),
 		statusReply(http.StatusBadRequest, `{"error":{"message":"tool schema is invalid"}}`))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	var out string
@@ -37,13 +38,45 @@ func TestFailedStepStillPrintsTheTurnFooter(t *testing.T) {
 	}
 }
 
+// haltingTool stops the turn it runs in, as Esc does while a tool runs.
+type haltingTool struct{ halt context.CancelFunc }
+
+func (haltingTool) Name() string                    { return "slow" }
+func (haltingTool) Definition() chat.ToolDefinition { return chat.ToolDefinition{} }
+func (h haltingTool) Execute(context.Context, string) (string, error) {
+	h.halt()
+	return "stopped", nil
+}
+
+// TestHaltDuringAToolCallCountsNoFurtherStep checks the footer of a turn halted while the only
+// tool call of its first step runs: it counts one step, so it also gives the time to the first
+// token, which it leaves out for a turn of several.
+func TestHaltDuringAToolCallCountsNoFurtherStep(t *testing.T) {
+	t.Chdir(t.TempDir())
+	ctx, halt := context.WithCancel(context.Background())
+	defer halt()
+	p := newScriptedProvider(t, toolCallReply("slow", "{}"))
+	cfg := p.config()
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{haltingTool{halt}})
+	conv := &session.Conversation{ID: "1", Model: mockModel}
+
+	out := captureOutput(t, func() {
+		if err := r.Run(ctx, conv, "go"); err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	if !strings.Contains(out, "tokens:") || strings.Contains(out, "steps") {
+		t.Errorf("the footer should count one step:\n%s", out)
+	}
+}
+
 // TestFailedFirstStepPrintsNoFooter checks that a turn whose only request failed prints no
 // footer, as no step reported usage.
 func TestFailedFirstStepPrintsNoFooter(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, statusReply(http.StatusBadRequest, `{"error":{"message":"bad"}}`))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	out := captureOutput(t, func() { _ = r.Run(context.Background(), conv, "hi") })
@@ -58,7 +91,7 @@ func TestTurnUpdatesTheConversationTime(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, textReply("hello"), statusReply(http.StatusBadRequest, `{"error":{"message":"bad"}}`))
 	cfg := p.config()
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, nil)
+	r := NewRunnerWithTools(chat.NewClient(cfg), nil)
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 
 	for _, prompt := range []string{"hi", "fails"} {

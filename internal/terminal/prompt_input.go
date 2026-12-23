@@ -22,7 +22,7 @@ const (
 	ActionResume
 	ActionModels
 	ActionHistory
-	// ActionWake ends an empty prompt when the wake channel given to ReadSeamlessInput
+	// ActionWake ends an empty prompt when the wake channel given to ReadPromptInput
 	// fires, such as when a background job has ended.
 	ActionWake
 )
@@ -38,36 +38,35 @@ func UnquoteDragPath(s string) string { return unquoteDragPath(s) }
 //   - ChromeOS Files app: file:///path/to/file  (URL-encoded)
 func unquoteDragPath(s string) string {
 	s = strings.TrimSpace(s)
-	// file:// URI (ChromeOS Files, some other drag sources)
+	// The ChromeOS Files app and some other drag sources give a file:// URI.
 	if after, ok := strings.CutPrefix(s, "file://"); ok {
 		path := after
-		// Strip optional hostname (file://localhost/path or file:///path)
+		// A hostname may come before the path, as in file://localhost/path, and is dropped.
 		if len(path) > 0 && path[0] != '/' {
 			if idx := strings.Index(path, "/"); idx >= 0 {
 				path = path[idx:]
 			}
 		}
-		// Percent-decode the path
 		path = percentDecode(path)
-		// Trim trailing newline/space that some apps append
+		// Some apps append a newline or a space.
 		path = strings.TrimRight(path, "\r\n ")
 		return path
 	}
-	// Single-quoted: '/some/path'
+	// Most terminals give the path in single quotes: '/some/path'.
 	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
 		inner := s[1 : len(s)-1]
 		if !strings.Contains(inner, "'") {
 			return inner
 		}
 	}
-	// Double-quoted: "/some/path"
+	// Some terminals give it in double quotes: "/some/path".
 	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		inner := s[1 : len(s)-1]
 		if !strings.Contains(inner, "\"") {
 			return inner
 		}
 	}
-	// Backslash-escaped spaces: /path/to/my\ file
+	// Some terminals escape its spaces with backslashes: /path/to/my\ file.
 	if strings.HasPrefix(s, "/") && strings.Contains(s, "\\ ") {
 		return strings.ReplaceAll(s, "\\ ", " ")
 	}
@@ -106,26 +105,26 @@ func hexVal(c byte) int {
 	return -1
 }
 
-// ReadSeamlessInput reads input interactively from the terminal.
-// Multi-line pastes are rendered across lines on the screen and do NOT send the prompt
-// immediately; the prompt is only sent when the user presses Enter on their keyboard.
-// In accessibility mode it reads whole lines instead (see readAccessibleInput).
-// It also ends with ActionWake when wake is closed while nothing has been typed. Once it
-// fires over typed text it is ignored, so the text is never taken from under the user.
-// Accessibility mode and piped input do not wake; a nil wake never fires.
-func ReadSeamlessInput(reader *bufio.Reader, wake <-chan struct{}) (string, ShortcutAction, error) {
+// ReadPromptInput reads one prompt from the terminal. A multi-line paste is drawn across
+// lines and does not send the prompt; only Enter, pressed by the user, sends it. In
+// accessibility mode it reads whole lines instead (see readAccessibleInput). It also ends
+// with ActionWake when wake is closed while nothing has been typed. A wake that fires over
+// typed text is ignored, so the text is never taken from under the user. Accessibility mode
+// and piped input do not wake; a nil wake never fires.
+func ReadPromptInput(reader *bufio.Reader, wake <-chan struct{}) (string, ShortcutAction, error) {
 	if theme.Accessibility() {
 		return readAccessibleInput(reader)
 	}
 
 	fd := int(os.Stdin.Fd())
 
-	// Non-terminal fallback (tests, pipes)
+	// Input that is not a terminal, as in tests and pipes, is read by lines.
 	if !isTerminal(uintptr(fd)) {
 		return readPipedInput(reader)
 	}
 
-	// Drain any residual bytes in reader buffer
+	// Bytes that reader has already buffered were typed before this prompt, and start its
+	// text.
 	initial := drainBuffered(reader)
 
 	oldTermios, termErr := unix.IoctlGetTermios(fd, unix.TCGETS)
@@ -134,7 +133,7 @@ func ReadSeamlessInput(reader *bufio.Reader, wake <-chan struct{}) (string, Shor
 		return CleanInput(line), ActionNone, err
 	}
 
-	// Put terminal in raw/cbreak mode
+	// The terminal delivers each key as it is pressed and does not echo it.
 	raw := *oldTermios
 	raw.Lflag &^= (unix.ICANON | unix.ECHO)
 	// Read carriage returns as they are sent, so a pasted CRLF line ending reaches
@@ -156,7 +155,7 @@ func ReadSeamlessInput(reader *bufio.Reader, wake <-chan struct{}) (string, Shor
 		setTermios(fd, oldTermios)
 	}()
 
-	s := &seamlessInput{fd: fd, reader: reader, ed: NewPromptEditor(initial), wake: wake}
+	s := &promptInput{fd: fd, reader: reader, ed: NewPromptEditor(initial), wake: wake}
 	if wake != nil {
 		pipe, err := newWakePipe(wake)
 		if err != nil {
@@ -208,8 +207,8 @@ func (p *wakePipe) Close() error {
 	return errors.Join(p.err, unix.Close(p.r))
 }
 
-// seamlessInput is the state of one ReadSeamlessInput call while the terminal is in raw mode.
-type seamlessInput struct {
+// promptInput is the state of one ReadPromptInput call while the terminal is in raw mode.
+type promptInput struct {
 	fd       int
 	reader   *bufio.Reader
 	ed       *PromptEditor
@@ -221,7 +220,7 @@ type seamlessInput struct {
 }
 
 // run reads keys until the input ends, then returns the text entered so far.
-func (s *seamlessInput) run() (string, ShortcutAction, error) {
+func (s *promptInput) run() (string, ShortcutAction, error) {
 	b := make([]byte, 1)
 	for {
 		if len(s.pending) == 0 && s.awoken() {
@@ -245,7 +244,7 @@ func (s *seamlessInput) run() (string, ShortcutAction, error) {
 
 // awoken waits for a key or for the wake channel, and reports whether the input should end
 // for the wake: it fired while nothing is typed. It returns false at once without a channel.
-func (s *seamlessInput) awoken() bool {
+func (s *promptInput) awoken() bool {
 	if s.wake == nil {
 		return false
 	}
@@ -269,8 +268,9 @@ func (s *seamlessInput) awoken() bool {
 
 // handleKey applies one byte of input. It reports done=true when the input has ended, with
 // the submitted text, a shortcut action or an error.
-func (s *seamlessInput) handleKey(ch byte) (done bool, text string, action ShortcutAction, err error) {
-	// Control keys act on what is on screen, so draw any held-back text first.
+func (s *promptInput) handleKey(ch byte) (done bool, text string, action ShortcutAction, err error) {
+	// A control key acts on what is on screen, so text that has not been drawn is drawn
+	// first.
 	if s.ed.stale && (ch < 0x20 || ch == 0x7f) && ch != '\r' && ch != '\n' {
 		s.ed.Render()
 	}
@@ -279,7 +279,8 @@ func (s *seamlessInput) handleKey(ch byte) (done bool, text string, action Short
 		return false, "", ActionNone, nil
 	}
 
-	// Inside bracketed paste: collected as is, cleaned up by finishPaste.
+	// A byte inside a bracketed paste is collected as it is. finishPaste cleans up the
+	// whole paste.
 	if s.inPaste {
 		s.pasteBuf.WriteByte(ch)
 		return false, "", ActionNone, nil
@@ -293,7 +294,7 @@ func (s *seamlessInput) handleKey(ch byte) (done bool, text string, action Short
 		}
 		return false, "", ActionNone, nil
 	case 0x04: // Ctrl+D: exit HMJ Agent
-		os.Stdout.WriteString("\n")
+		s.moveBelowPrompt()
 		return true, "", ActionNone, io.EOF
 	case 0x0e: // Ctrl+N: new conversation
 		return s.endWithAction(ActionNew)
@@ -324,10 +325,9 @@ func (s *seamlessInput) handleKey(ch byte) (done bool, text string, action Short
 			return false, "", ActionNone, nil
 		}
 		r := s.decodeRune(ch)
-		// RuneError from an incomplete/invalid sequence is dropped; no separate error path.
-		// So are C1 control characters (U+0080 to U+009F): drawn, U+009B would start a
-		// control sequence just like ESC [.
-		if r == utf8.RuneError || (r >= 0x80 && r <= 0x9f) {
+		// An incomplete or invalid sequence and a C1 control character are dropped: drawn,
+		// U+009B would start a control sequence as ESC [ does.
+		if r == utf8.RuneError {
 			return false, "", ActionNone, nil
 		}
 		if r == '/' && !s.inPaste && len(strings.TrimSpace(string(s.ed.runes))) == 0 {
@@ -343,22 +343,32 @@ func (s *seamlessInput) handleKey(ch byte) (done bool, text string, action Short
 }
 
 // inputQueued reports whether more input is already waiting to be read.
-func (s *seamlessInput) inputQueued() bool {
+func (s *promptInput) inputQueued() bool {
 	queued, err := hasInputPending(uintptr(s.fd), 0)
 	return err == nil && queued
 }
 
-// endWithAction ends the input for a keyboard shortcut, moving past the prompt line first.
-func (s *seamlessInput) endWithAction(action ShortcutAction) (bool, string, ShortcutAction, error) {
-	os.Stdout.WriteString("\n")
+// endWithAction ends the input for a keyboard shortcut, moving past the prompt first.
+func (s *promptInput) endWithAction(action ShortcutAction) (bool, string, ShortcutAction, error) {
+	s.moveBelowPrompt()
 	return true, "", action, nil
+}
+
+// moveBelowPrompt puts the cursor on a new line below the prompt's last row, wherever in the
+// text it is, so the output that follows does not overwrite a prompt of several rows.
+func (s *promptInput) moveBelowPrompt() {
+	vl := s.ed.VisualLayout(s.ed.TerminalWidth())
+	if down := (vl.TotalVisualRows - 1) - vl.CursorVisualRow; down > 0 {
+		fmt.Fprintf(os.Stdout, "\x1b[%dB", down)
+	}
+	os.Stdout.WriteString("\n")
 }
 
 // submit handles Enter. When more input is already pending (a multi-line paste) the newline
 // is inserted instead of submitting the prompt.
-func (s *seamlessInput) submit() (bool, string, ShortcutAction, error) {
-	// A poll failure is treated as "no more input pending" — the
-	// subsequent Enter submit remains the safe default.
+func (s *promptInput) submit() (bool, string, ShortcutAction, error) {
+	// A poll failure counts as no more input pending, so Enter submits, which is the safe
+	// default.
 	hasMore, pollErr := hasInputPending(uintptr(s.fd), 10*time.Millisecond)
 	if pollErr != nil {
 		hasMore = false
@@ -371,12 +381,7 @@ func (s *seamlessInput) submit() (bool, string, ShortcutAction, error) {
 		s.ed.Render()
 	}
 
-	// Move cursor down to last rendered visual row before printing newline
-	vl := s.ed.VisualLayout(s.ed.TerminalWidth())
-	if down := (vl.TotalVisualRows - 1) - vl.CursorVisualRow; down > 0 {
-		fmt.Fprintf(os.Stdout, "\x1b[%dB", down)
-	}
-	os.Stdout.WriteString("\n")
+	s.moveBelowPrompt()
 	if promptMarksEnabled() {
 		os.Stdout.WriteString(markOutputStart)
 	}
@@ -385,7 +390,7 @@ func (s *seamlessInput) submit() (bool, string, ShortcutAction, error) {
 
 // openSlashMenu shows the command picker for a "/" typed into an empty prompt. A confirmed
 // command ends the input; a cancelled one clears the prompt and keeps reading.
-func (s *seamlessInput) openSlashMenu() (bool, string, ShortcutAction, error) {
+func (s *promptInput) openSlashMenu() (bool, string, ShortcutAction, error) {
 	item, confirmed, err := interactiveSelect(
 		"commands (type to filter, ↑/↓ navigate, Enter select, Esc cancel)",
 		DefaultSlashCommands(),
@@ -406,35 +411,23 @@ func (s *seamlessInput) openSlashMenu() (bool, string, ShortcutAction, error) {
 	return false, "", ActionNone, nil
 }
 
-// decodeRune decodes the UTF-8 character that starts with first, reading any continuation
-// bytes from stdin. It returns utf8.RuneError for an incomplete or invalid sequence. A byte
-// that cannot continue the character (a Latin-1 "é" followed by Enter) is kept in pending
-// and handled as the next key, so the cut-short character does not swallow it.
-func (s *seamlessInput) decodeRune(first byte) rune {
+// decodeRune returns the character that starts with first, completed by readRune. A byte that
+// cannot continue the character (a Latin-1 "é" followed by Enter) is kept in pending and
+// handled as the next key, so that key is not lost with the cut-short character.
+func (s *promptInput) decodeRune(first byte) rune {
 	if first < utf8.RuneSelf {
 		return rune(first)
 	}
-	utfBuf := []byte{first}
-	for !utf8.FullRune(utfBuf) {
-		nb := make([]byte, 1)
-		n, err := os.Stdin.Read(nb)
-		if err != nil || n == 0 {
-			break
-		}
-		if !utf8.RuneStart(nb[0]) {
-			utfBuf = append(utfBuf, nb[0])
-			continue
-		}
-		s.pending = append(s.pending, nb[0])
-		break
+	r, next, more := readRune(s.fd, first)
+	if more {
+		s.pending = append(s.pending, next)
 	}
-	r, _ := utf8.DecodeRune(utfBuf)
 	return r
 }
 
 // handleEscape reads an escape sequence after an Esc byte. Inside a paste it is kept for
 // ANSI stripping; outside one it is run as a cursor or editing command.
-func (s *seamlessInput) handleEscape() {
+func (s *promptInput) handleEscape() {
 	seq := readEscapeSeq(s.fd)
 	switch seq {
 	case "[200~":
@@ -447,14 +440,15 @@ func (s *seamlessInput) handleEscape() {
 		return
 	}
 
-	// When inside paste, write escape sequence raw to buffer (will be stripped by stripANSI)
+	// Inside a paste the escape sequence is kept in the buffer as it is. finishPaste strips
+	// it.
 	if s.inPaste {
 		s.pasteBuf.WriteByte(0x1b)
 		s.pasteBuf.WriteString(seq)
 		return
 	}
 
-	// Outside paste: execute as keyboard command
+	// Outside a paste the sequence is a cursor or editing key.
 	switch seq {
 	case "[A", "OA": // Up Arrow
 		s.ed.MoveUp()
@@ -487,7 +481,7 @@ func (s *seamlessInput) handleEscape() {
 
 // finishPaste inserts the collected paste text with line endings, ANSI codes, control
 // characters and drag-and-drop quoting normalised.
-func (s *seamlessInput) finishPaste() {
+func (s *promptInput) finishPaste() {
 	pasted := s.pasteBuf.String()
 	// Windows (CRLF) and old Mac (CR) line endings become one newline each.
 	pasted = strings.ReplaceAll(pasted, "\r\n", "\n")

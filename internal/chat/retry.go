@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -69,15 +70,15 @@ type StatusError struct {
 	Body string
 	// Type is the Anthropic error type, such as "billing_error", when the body had that shape.
 	Type string
-	// RequestID identifies the request to the provider's support, from the body or the
-	// request-id header.
+	// RequestID identifies the request to the provider's support, from the body or the response
+	// headers.
 	RequestID string
 	err       error // the body read failure, when there was one
 }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.Code, e.Body) }
 
-// Unwrap exposes the body read failure, if any.
+// Unwrap returns the body read failure, if there was one.
 func (e *StatusError) Unwrap() error { return e.err }
 
 // httpErrorFromResponse turns a non-2xx response into the error and retry
@@ -105,7 +106,7 @@ func httpErrorFromResponse(resp *http.Response) (retryAfter time.Duration, retry
 		logging.L().Debug("http error body", "status", resp.StatusCode, "body", string(data))
 	}
 	if statusErr.RequestID == "" {
-		statusErr.RequestID = resp.Header.Get("request-id")
+		statusErr.RequestID = responseRequestID(resp)
 	}
 	if statusErr.RequestID != "" {
 		statusErr.Body += " (request_id " + statusErr.RequestID + ")"
@@ -174,18 +175,19 @@ func parseCodedErrorBody(data []byte) (code, message string, ok bool) {
 	return code, b.Error.Message, true
 }
 
-// ParseRetryAfterHeader parses a numeric Retry-After header or HTTP date into a duration.
+// ParseRetryAfterHeader parses a numeric Retry-After header or HTTP date into a duration. It
+// returns 0, as for no header, when the wait is longer than maxServerWait.
 func ParseRetryAfterHeader(header string) time.Duration {
 	header = strings.TrimSpace(header)
 	if header == "" {
 		return 0
 	}
-	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 {
+	// The seconds are compared before they are multiplied, which a huge number would overflow.
+	if seconds, err := strconv.Atoi(header); err == nil && seconds > 0 && seconds <= int(maxServerWait/time.Second) {
 		return time.Duration(seconds) * time.Second
 	}
 	if t, err := http.ParseTime(header); err == nil {
-		d := time.Until(t)
-		if d > 0 {
+		if d := time.Until(t); d > 0 && d <= maxServerWait {
 			return d
 		}
 	}
@@ -200,8 +202,8 @@ func ParseRateLimitHint(body string) time.Duration {
 	if body == "" {
 		return 0
 	}
-	// Find "in <duration>" following a try/retry phrase to avoid matching
-	// unrelated text like "interest in".
+	// The match is "in <duration>" after a try or retry phrase, which keeps unrelated text such
+	// as "interest in" from matching.
 	if !rateLimitHintRe.MatchString(body) {
 		return 0
 	}
@@ -209,31 +211,30 @@ func ParseRateLimitHint(body string) time.Duration {
 	if m == nil {
 		return 0
 	}
-	// Normalize the captured duration text into something time.ParseDuration
-	// accepts: convert spelled-out unit words to abbreviations ("seconds" ->
-	// "s", "hours" -> "h"), drop conjunctions such as "and" or "," between
-	// compound segments ("2 hours and 15 mins" -> "2h 15m"), and collapse any
-	// remaining spaces between numbers and units ("90 s" -> "90s").
+	// The captured duration text is normalized into a form time.ParseDuration accepts:
+	// spelled-out unit words become abbreviations ("seconds" -> "s", "hours" -> "h"),
+	// conjunctions such as "and" or "," between segments are dropped ("2 hours and 15 mins" ->
+	// "2h 15m"), and spaces between numbers and units are removed ("90 s" -> "90s").
 	lower := strings.ToLower(m[1])
 	lower = durationWordRe.ReplaceAllStringFunc(lower, func(w string) string {
 		return unitWordAbbrev[strings.TrimSuffix(strings.TrimSpace(w), "s")]
 	})
 	lower = durationConjunctionRe.ReplaceAllString(lower, " ")
 	normalized := unitSpaceRe.ReplaceAllString(lower, "$1")
-	// Accumulate segment-by-segment with a small scanner rather than parsing
-	// the whole string, so ordering inside the hint does not matter ("15m2h"
-	// still sums correctly) and compound units ("4m39s") split cleanly.
+	// The segments are added up one by one instead of parsing the whole string, so their order
+	// does not matter ("15m2h" still sums correctly) and compound units ("4m39s") split into
+	// their parts.
 	var total time.Duration
 	i := 0
 	for i < len(normalized) {
-		// Skip whitespace between compound segments ("2h 15m").
+		// Whitespace between compound segments ("2h 15m") is skipped.
 		for i < len(normalized) && normalized[i] == ' ' {
 			i++
 		}
 		if i >= len(normalized) {
 			break
 		}
-		// Number part (integer or decimal).
+		// The number is an integer or a decimal.
 		numStart := i
 		for i < len(normalized) && (normalized[i] >= '0' && normalized[i] <= '9' || normalized[i] == '.') {
 			i++
@@ -241,7 +242,7 @@ func ParseRateLimitHint(body string) time.Duration {
 		if numStart == i {
 			return 0
 		}
-		// Unit part (one or more letters).
+		// The unit is one or more letters.
 		unitStart := i
 		for i < len(normalized) && normalized[i] >= 'a' && normalized[i] <= 'z' {
 			i++
@@ -255,24 +256,23 @@ func ParseRateLimitHint(body string) time.Duration {
 		}
 		total += d
 	}
-	if total <= 0 || total > maxRateLimitHint {
+	if total <= 0 || total > maxServerWait {
 		return 0
 	}
 	return total
 }
 
 var (
-	// Matches "try again in 4m39s", "retry in 1h2m3s", "retry after 90 seconds",
-	// "try again in 2 hours and 15 mins", "retry in 90 secs". The trailing
-	// non-letter requirement after the whole capture rejects partial matches
-	// inside longer words (so "months" is never read as minutes) while still
-	// allowing compound abbreviations where a digit follows a unit ("4m39s").
-	// RE2 has no lookahead, so a character class + "$" alternative is used.
+	// rateLimitInRe matches "try again in 4m39s", "retry in 1h2m3s", "retry after 90 seconds",
+	// "try again in 2 hours and 15 mins" and "retry in 90 secs". The capture must be followed by
+	// a character that is not a letter, which rejects partial matches inside longer words
+	// ("months" is never read as minutes) and still allows compound abbreviations where a digit
+	// follows a unit ("4m39s"). RE2 has no lookahead, so a character class or "$" is used.
 	rateLimitInRe = regexp.MustCompile(`(?i)\b(?:try again|retry|try)\s+(?:again\s+)?(?:in|after)\s+((?:[0-9]+(?:\.[0-9]+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|h)(?:\s*(?:,|and)\s*)?)+)(?:[^a-zA-Z]|$)`)
-	// Matches spelled-out duration unit words (longest alternatives first so
-	// "seconds" is consumed whole rather than leaving a bare trailing "s").
+	// durationWordRe matches spelled-out duration unit words. The longest alternatives come
+	// first, so "seconds" is consumed whole and no bare "s" is left behind.
 	durationWordRe = regexp.MustCompile(`(?i)(milliseconds?|seconds?|secs?|minutes?|mins?|hours?)\b`)
-	// Maps a de-pluralized unit word to its Go duration abbreviation.
+	// unitWordAbbrev maps a unit word without its plural s to its Go duration abbreviation.
 	unitWordAbbrev = map[string]string{
 		"millisecond": "ms",
 		"second":      "s",
@@ -281,24 +281,33 @@ var (
 		"min":         "m",
 		"hour":        "h",
 	}
-	// Drops conjunctions between compound duration segments ("2h and 15m").
+	// durationConjunctionRe matches "," and "and" between duration segments ("2h and 15m"), which
+	// are dropped.
 	durationConjunctionRe = regexp.MustCompile(`(?i)\s*(?:,|and)\s*`)
-	// Collapses whitespace between a number and its (abbreviated) unit.
+	// unitSpaceRe matches the whitespace before an abbreviated unit, which is removed.
 	unitSpaceRe = regexp.MustCompile(`\s*(ms|s|m|h)\b`)
-	// Broader gate: only attempt duration extraction on rate-limit-like bodies.
+	// rateLimitHintRe limits duration extraction to bodies that read like a rate limit.
 	rateLimitHintRe = regexp.MustCompile(`(?i)rate\s*limit|too many requests|quota|429|try again|retry`)
-	// Ignore absurd hints (e.g. malformed text accidentally matching).
-	maxRateLimitHint = 24 * time.Hour
-	// Small grace period added on top of server-provided wait hints so the
-	// retry lands just after the quota reset, not a hair before it.
+	// maxServerWait is the longest wait taken from a Retry-After header or an error's text. A
+	// longer one is taken for a malformed header, or for text that matched by accident.
+	maxServerWait = 24 * time.Hour
+	// retryAfterBuffer is added to a wait the server gave, so the retry comes after the quota
+	// reset and never just before it.
 	retryAfterBuffer = 2 * time.Second
 )
 
+// IsRetryableNetError reports whether err, from sending a request or reading its reply, is
+// worth another attempt: a connection that was refused, reset or cut, or a timeout.
 func IsRetryableNetError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// This check comes before the net.Error one because http.Client wraps every failure in
+	// a *url.Error, which is a net.Error whatever caused it.
+	if isPermanentRequestError(err) {
 		return false
 	}
 	if _, ok := errors.AsType[net.Error](err); ok {
@@ -314,12 +323,31 @@ func IsRetryableNetError(err error) bool {
 		strings.Contains(errStr, "timeout")
 }
 
+// isPermanentRequestError reports whether err comes from how the provider is set up, so that
+// every attempt fails the same way: a certificate that does not verify, an https base URL
+// for a server that speaks plain HTTP, or a base URL without a usable scheme or host.
+func isPermanentRequestError(err error) bool {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
+		return true
+	}
+	if errors.Is(err, http.ErrSchemeMismatch) {
+		return true
+	}
+	// net/http has no exported error for these two.
+	msg := err.Error()
+	return strings.Contains(msg, "unsupported protocol scheme") || strings.Contains(msg, "no Host in request URL")
+}
+
 // maxShownErrorRunes bounds the part of a provider's error response shown to the user and
 // recorded in the conversation.
 const maxShownErrorRunes = 1000
 
-// truncateErrorBody returns a rune-safe string representation of error response bodies,
-// bounded to maxRunes to protect prompt context and terminal output from huge HTML/error dumps.
+// truncateErrorBody returns an error response body as a string of at most maxRunes runes, cut at
+// a rune boundary, so a large HTML page or error dump does not fill the prompt context or the
+// terminal.
 func truncateErrorBody(data []byte, maxRunes int) string {
 	s := strings.TrimSpace(string(data))
 	if maxRunes <= 0 {

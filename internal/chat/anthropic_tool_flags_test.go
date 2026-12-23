@@ -15,7 +15,7 @@ import (
 )
 
 // TestAnthropicToolFlags sends the agent's own tools to a mock Anthropic API and checks that none
-// is strict, under which Claude must write arguments in schema order and lost grep's path and
+// is strict, under which Claude must write arguments in schema order and loses grep's path and
 // pattern, and that write_file and edit_file, alone, have their input streamed as it is written.
 func TestAnthropicToolFlags(t *testing.T) {
 	var body []byte

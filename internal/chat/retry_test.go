@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestRetryAndRateLimitParsing(t *testing.T) {
-	// 1. ParseRetryAfterHeader seconds
+	// A Retry-After header in seconds is parsed, and an empty or invalid one gives 0.
 	if d := ParseRetryAfterHeader("12"); d != 12*time.Second {
 		t.Fatalf("expected 12s, got %v", d)
 	}
@@ -20,23 +24,23 @@ func TestRetryAndRateLimitParsing(t *testing.T) {
 		t.Fatalf("expected 0 for invalid, got %v", d)
 	}
 
-	// Future HTTP-Date
+	// An HTTP date in the future gives the time until it.
 	future := time.Now().Add(30 * time.Second).UTC().Format(time.RFC1123Z)
 	if d := ParseRetryAfterHeader(future); d <= 0 || d > 35*time.Second {
-		// try with time.RFC1123 replace UTC with GMT
+		// The date is tried again with GMT as its zone, the form HTTP uses.
 		futureGMT := time.Now().Add(30 * time.Second).UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT")
 		if d2 := ParseRetryAfterHeader(futureGMT); d2 <= 0 || d2 > 35*time.Second {
 			t.Fatalf("unexpected duration for future date: %v (gmt: %v)", d, d2)
 		}
 	}
 
-	// Past HTTP-Date
+	// An HTTP date in the past gives 0.
 	past := time.Now().Add(-30 * time.Second).UTC().Format(time.RFC1123)
 	if d := ParseRetryAfterHeader(past); d != 0 {
 		t.Fatalf("expected 0 for past date, got %v", d)
 	}
 
-	// 2. ParseRateLimitHint bodies
+	// ParseRateLimitHint reads the wait from an error body.
 	hints := map[string]time.Duration{
 		"":                                      0,
 		"no hint here":                          0,
@@ -53,18 +57,15 @@ func TestRetryAndRateLimitParsing(t *testing.T) {
 		}
 	}
 
-	// Retry config defaults
 	cfg := DefaultRetryConfig()
 	if cfg.MaxRetries != 3 || cfg.InitialBackoff != time.Second {
 		t.Fatalf("unexpected DefaultRetryConfig: %+v", cfg)
 	}
 
-	// Status codes
 	if !IsRetryableStatusCode(429) || !IsRetryableStatusCode(503) || IsRetryableStatusCode(200) || IsRetryableStatusCode(400) {
 		t.Fatal("unexpected IsRetryableStatusCode results")
 	}
 
-	// Retry-After header wrapper
 	if ParseRetryAfterHeader("15") != 15*time.Second {
 		t.Fatal("unexpected ParseRetryAfterHeader result")
 	}
@@ -109,5 +110,52 @@ func TestIsRetryableNetError(t *testing.T) {
 	}
 	if IsRetryableNetError(errors.New("permission denied")) {
 		t.Fatal("permission denied should not be retryable")
+	}
+}
+
+// TestRequestErrorsFromTheClient sends real requests and checks which of their failures are
+// retried. http.Client wraps each in a *url.Error, which is a net.Error whatever caused it, so
+// the failures that every attempt repeats have to be told apart from the passing ones.
+func TestRequestErrorsFromTheClient(t *testing.T) {
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer tlsServer.Close()
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	defer plain.Close()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := "http://" + ln.Addr().String()
+	ln.Close()
+
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	tests := []struct {
+		name, url string
+		retry     bool
+	}{
+		{"certificate from an unknown authority", tlsServer.URL, false},
+		{"https to a plain HTTP server", "https://" + strings.TrimPrefix(plain.URL, "http://"), false},
+		{"mistyped scheme", "htps://example.invalid/v1", false},
+		{"no host", "http:///v1", false},
+		{"connection refused", refused, true},
+		{"connection closed before a reply", plain.URL, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := client.Post(tc.url, "application/json", strings.NewReader("{}"))
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("the request succeeded, want an error")
+			}
+			if got := IsRetryableNetError(err); got != tc.retry {
+				t.Errorf("IsRetryableNetError(%v) = %v, want %v", err, got, tc.retry)
+			}
+		})
 	}
 }

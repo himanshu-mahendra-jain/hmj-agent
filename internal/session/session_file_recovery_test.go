@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"hmj-agent/v2/internal/config"
 )
@@ -101,7 +104,7 @@ func TestLoadSessionManagerUsesTheKeyAsID(t *testing.T) {
 		"2": `{"id":"9","name":"two","model":{"provider":"p","model":"m"}}`,
 	})
 	sm := LoadSessionManager(dir, testModel)
-	conv, err := sm.Resume("two")
+	conv, err := sm.Resume("2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +138,7 @@ func TestLoadSessionManagerFinishesLoadedConversations(t *testing.T) {
 	if unstarted.Messages[0].Role != "system" || unstarted.Messages[0].Content != CurrentSystemPrompt() || unstarted.Messages[1].Content != "hello" {
 		t.Errorf("unstarted conversation messages = %+v, want the system prompt inserted first", unstarted.Messages)
 	}
-	if c := sm.New("next"); c.ID != "8" {
+	if c := newConversation(t, sm, "next"); c.ID != "8" {
 		t.Errorf("next ID = %s, want 8 (after the highest loaded ID)", c.ID)
 	}
 }
@@ -217,7 +220,7 @@ func TestSaveFailures(t *testing.T) {
 func TestActiveFallsBack(t *testing.T) {
 	sm := LoadSessionManager("", testModel)
 	first := sm.ActiveID
-	sm.New("second")
+	newConversation(t, sm, "second")
 	sm.ActiveID = "ghost"
 	if got := sm.Active(); got.ID != first || sm.ActiveID != first {
 		t.Errorf("Active = %s, want the first ordered conversation %s", got.ID, first)
@@ -229,58 +232,41 @@ func TestActiveFallsBack(t *testing.T) {
 	}
 }
 
-// TestResumeQueries checks every way a conversation can be named for Resume, and the errors
-// for queries that match none or several.
-func TestResumeQueries(t *testing.T) {
-	sm := LoadSessionManager("", testModel) // 1 "default"
-	sm.New("deploy staging")                // 2
-	sm.New("deploy prod")                   // 3
-	sm.New("Twin")                          // 4
-	sm.New("twin")                          // 5
-	cases := []struct {
-		query   string
-		wantID  string
-		wantErr string
-	}{
-		{"3", "3", ""},           // ID
-		{" 2 ", "2", ""},         // ID, trimmed
-		{"DEPLOY PROD", "3", ""}, // name, any case
-		{"staging", "2", ""},     // unique substring
-		{"deploy", "", "ambiguous"},
-		{"twin", "", "multiple conversations named"},
-		{"nothing", "", "not found"},
-		{"", "", "required"},
-	}
-	for _, tc := range cases {
-		conv, err := sm.Resume(tc.query)
-		if tc.wantErr != "" {
-			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("Resume(%q) err = %v, want %q", tc.query, err, tc.wantErr)
-			}
-			continue
-		}
-		if err != nil || conv.ID != tc.wantID || sm.ActiveID != tc.wantID {
-			t.Errorf("Resume(%q) = %v, %v; want ID %s active", tc.query, conv, err, tc.wantID)
+// TestResumeTakesOnlyAnID checks that Resume opens the conversation with the given ID and
+// that a name, part of a name or a padded ID matches nothing.
+func TestResumeTakesOnlyAnID(t *testing.T) {
+	sm := LoadSessionManager("", testModel)  // 1 "default"
+	newConversation(t, sm, "deploy staging") // 2
+	newConversation(t, sm, "deploy prod")    // 3
+	newConversation(t, sm, "3")              // 4, named like another conversation's ID
+	for _, id := range []string{"3", "1", "4"} {
+		conv, err := sm.Resume(id)
+		if err != nil || conv.ID != id || sm.ActiveID != id {
+			t.Errorf("Resume(%q) = %v, %v; want ID %s active", id, conv, err, id)
 		}
 	}
-	if _, err := sm.Resume("nothing"); !errors.Is(err, ErrConversationNotFound) {
-		t.Errorf("not-found error does not match ErrConversationNotFound: %v", err)
+	for _, query := range []string{" 2 ", "DEPLOY PROD", "staging", "deploy", "default", "nothing", ""} {
+		conv, err := sm.Resume(query)
+		if !errors.Is(err, ErrConversationNotFound) || conv != nil || sm.ActiveID != "4" {
+			t.Errorf("Resume(%q) = %v, %v with %s active; want not found and 4 still active", query, conv, err, sm.ActiveID)
+		}
 	}
 }
 
-// TestResumeByListPosition checks that a number that is not an ID picks the conversation at
-// that position in the list.
-func TestResumeByListPosition(t *testing.T) {
+// TestResumeDoesNotFallBackToListPosition checks that the ID of a deleted conversation opens
+// nothing. Read as a position in the list, it would open a conversation the user did not pick.
+func TestResumeDoesNotFallBackToListPosition(t *testing.T) {
 	sm := LoadSessionManager("", testModel)
-	sm.New("b")
-	sm.New("c")
-	if err := sm.Delete("1"); err != nil {
+	newConversation(t, sm, "b")
+	newConversation(t, sm, "c")
+	if err := sm.Delete("2"); err != nil {
 		t.Fatal(err)
 	}
-	// IDs are now 2 and 3; "1" is the first position.
-	conv, err := sm.Resume("1")
-	if err != nil || conv.Name != "b" {
-		t.Errorf("Resume(1) = %v, %v; want the first listed conversation", conv, err)
+	// The IDs left are 1 and 3; "c" is at the second position.
+	active := sm.ActiveID
+	conv, err := sm.Resume("2")
+	if !errors.Is(err, ErrConversationNotFound) || conv != nil || sm.ActiveID != active {
+		t.Errorf("Resume(2) = %v, %v with %s active; want not found and %s still active", conv, err, sm.ActiveID, active)
 	}
 }
 
@@ -299,15 +285,15 @@ func TestGenerateConversationTitleEdges(t *testing.T) {
 	}
 }
 
-// TestLoadSystemPromptSkipsUnusableGuidelines checks that an empty guideline file, or one
-// with a line too long to read, is passed over for the next candidate.
+// TestLoadSystemPromptSkipsUnusableGuidelines checks that an empty guideline file, or one over
+// 1MB, is passed over for the next candidate.
 func TestLoadSystemPromptSkipsUnusableGuidelines(t *testing.T) {
 	cases := []struct {
 		name   string
 		agents string
 	}{
 		{"empty AGENTS.md", "  \n\n"},
-		{"AGENTS.md with a line over 1MB", strings.Repeat("x", 2<<20)},
+		{"AGENTS.md over 1MB", strings.Repeat("xxxx\n", 1<<18)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,6 +306,16 @@ func TestLoadSystemPromptSkipsUnusableGuidelines(t *testing.T) {
 			}
 		})
 	}
+	t.Run("AGENTS.md is a named pipe", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := unix.Mkfifo(filepath.Join(dir, "AGENTS.md"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, "README.md"), []byte("readme rules"), 0o644)
+		if got := LoadSystemPrompt(dir); !strings.Contains(got, "readme rules") {
+			t.Errorf("prompt does not fall back to README.md: %q", got[len(DefaultSystemPrompt):])
+		}
+	})
 	t.Run("unreadable AGENTS.md", func(t *testing.T) {
 		skipAsRoot(t)
 		dir := t.TempDir()
@@ -331,9 +327,70 @@ func TestLoadSystemPromptSkipsUnusableGuidelines(t *testing.T) {
 	})
 }
 
+// TestLatin1GuidelinesAreSentAndSaved checks that guidelines with bytes that are not UTF-8, in
+// their text or in the path the prompt names, are used, with U+FFFD for those bytes, so that the
+// conversation can still be saved as JSON.
+func TestLatin1GuidelinesAreSentAndSaved(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "caf\xe9")
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "CLAUDE.md"), []byte("Be brief"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ScratchPrompt(home); !utf8.ValidString(got) {
+		t.Errorf("the scratch directory's text is not UTF-8: %q", got)
+	}
+	if err := os.WriteFile("README.md", []byte("Rules of the caf\xe9"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	sm := LoadSessionManager(dir, testModel)
+	if got := sm.Active().Messages[0].Content; !strings.HasSuffix(got, "Rules of the caf\uFFFD") {
+		t.Errorf("system prompt ends %q", got[len(DefaultSystemPrompt):])
+	}
+	say(sm.Active(), "hi")
+	if err := sm.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := saved(t, dir, sm.ActiveID); len(got) != 1 {
+		t.Errorf("saved turns = %q, want one", got)
+	}
+}
+
+// TestCompactedConversationTakesTheCurrentGuidelines checks when a system prompt is replaced: not
+// while the turns written under it are in the conversation, but once a compaction has replaced
+// them all.
+func TestCompactedConversationTakesTheCurrentGuidelines(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	write := func(rules string) {
+		t.Helper()
+		if err := os.WriteFile("AGENTS.md", []byte(rules), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("the first rules")
+	sm, conv, dir := savedConversation(t)
+	addTurn(conv, 1)
+	write("the second rules, which differ")
+	sm, conv = reload(t, sm, dir)
+	if !strings.HasSuffix(conv.Messages[0].Content, "the first rules") {
+		t.Error("the prompt of a conversation with turns was replaced")
+	}
+	compactAll(t, conv, "s")
+	_, conv = reload(t, sm, dir)
+	if !strings.HasSuffix(conv.Messages[0].Content, "the second rules, which differ") {
+		t.Error("a compacted conversation keeps the prompt of the turns that are gone")
+	}
+}
+
 // TestCurrentSystemPromptInDeletedWorkingDirectory checks that a working directory removed
 // from under hmj yields the default system prompt instead of an error or a stale guideline.
 func TestCurrentSystemPromptInDeletedWorkingDirectory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // The guidelines of the user who runs the test stay out.
 	dir := filepath.Join(t.TempDir(), "gone")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)

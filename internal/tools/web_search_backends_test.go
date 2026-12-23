@@ -113,6 +113,39 @@ func TestWebSearchBackendFallthrough(t *testing.T) {
 			want:     []string{"duckduckgo: unexpected EOF", "brave: status 403", "bing: unexpected EOF", "wikipedia: unexpected Wikipedia response format"},
 		},
 		{
+			name: "an instant answer with status 202 counts, and an error page of Wikipedia is named",
+			backends: searchBackends{
+				ddg: status(http.StatusBadGateway),
+				instant: func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusAccepted)
+					fmt.Fprint(w, `{"Heading":"Go","AbstractText":"A language.","AbstractURL":"https://go.dev/"}`)
+				},
+			},
+			query: `{"query":"q"}`,
+			want:  []string{"1. [Go](https://go.dev/)"},
+		},
+		{
+			name:     "error statuses of the last two backends are named",
+			backends: searchBackends{ddg: status(502), brave: status(502), bing: status(502), instant: status(503), wiki: status(http.StatusTooManyRequests)},
+			query:    `{"query":"q"}`,
+			want:     []string{"duckduckgo_instant: status 503; wikipedia: status 429"},
+		},
+		{
+			name: "Wikipedia is not asked when the domain filter leaves it out",
+			backends: searchBackends{ddg: status(502), brave: status(502), bing: status(502), instant: status(502), wiki: func(w http.ResponseWriter, r *http.Request) {
+				panic("Wikipedia was asked")
+			}},
+			query:   `{"query":"q","allowed_domains":["go.dev"]}`,
+			want:    []string{"all backends failed"},
+			wantNot: []string{"wikipedia"},
+		},
+		{
+			name:     "Wikipedia is asked when the domain filter names it",
+			backends: searchBackends{wiki: reply(`{"query":{"search":[{"title":"Go (game)","snippet":"board game"}]}}`)},
+			query:    `{"query":"q","allowed_domains":["wikipedia.org"]}`,
+			want:     []string{"1. [Go (game)]"},
+		},
+		{
 			name:     "DuckDuckGo's 202 is a bot challenge, and Brave answers",
 			backends: searchBackends{ddg: status(http.StatusAccepted), brave: reply(braveResult("https://b.example/", "From Brave", "Jan 2, 2026 -", "brave text"))},
 			query:    `{"query":"q"}`,

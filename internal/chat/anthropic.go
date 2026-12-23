@@ -2,6 +2,7 @@ package chat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -27,8 +28,11 @@ const DefaultAnthropicMaxTokens = 64000
 const AnthropicVersion = "2026-10-21"
 
 // anthropicCompactionBeta is the beta that on-demand compaction needs, on the compaction request
-// and on every request that carries its block.
+// and on every request that sends its block back.
 const anthropicCompactionBeta = "compact-2026-09-04"
+
+// anthropicThinkingTitlesBeta is the beta that thinking titles need.
+const anthropicThinkingTitlesBeta = "thinking-display-titles-2026-12-01"
 
 type anthropicRequest struct {
 	Model        string                 `json:"model"`
@@ -50,14 +54,23 @@ type anthropicCompaction struct {
 	Type string `json:"type"`
 }
 
-// anthropicThinking enables adaptive thinking. Display "summarized" streams the reasoning so it
-// can be shown live; budget_tokens is not sent because current models reject it.
+// anthropicThinking enables adaptive thinking. Display "summarized" returns a summary of the
+// reasoning, which Opus 5.6 and Sonnet 5.6 send only once the reasoning is done; "titles" streams a
+// short title for each part of it as the model works. budget_tokens is not sent, because models
+// that require adaptive thinking reject it.
 type anthropicThinking struct {
 	Type    string `json:"type"`
-	Display string `json:"display"`
+	Display string `json:"display,omitempty"`
+	// BlockBinding is set only for a conversation with invalid thinking blocks (dropInvalidThinking).
+	BlockBinding *anthropicBlockBinding `json:"block_binding,omitempty"`
 }
 
-// anthropicOutputConfig carries the effort level that trades reasoning depth for speed.
+// anthropicBlockBinding says what happens to a thinking block when anything before it has changed.
+type anthropicBlockBinding struct {
+	PrefixMismatchBehavior string `json:"prefix_mismatch_behavior"`
+}
+
+// anthropicOutputConfig sets the effort level, which trades reasoning depth for speed.
 type anthropicOutputConfig struct {
 	Effort string `json:"effort"`
 }
@@ -74,8 +87,8 @@ type anthropicContent struct {
 	Name      string `json:"name,omitempty"`
 	Input     any    `json:"input,omitzero"`
 	ToolUseID string `json:"tool_use_id,omitempty"`
-	// Content is a tool result's output, as a string or, when it carries images, a list of
-	// text and image blocks; or a compaction block's summary.
+	// Content is a tool result's output, as a string or, when it has images, a list of text and
+	// image blocks; or a compaction block's summary.
 	Content any `json:"content,omitzero"`
 	// Source is an image block's picture.
 	Source *anthropicImageSource `json:"source,omitempty"`
@@ -135,8 +148,8 @@ type anthropicTool struct {
 	CacheControl        *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
-// isThinkingBlock reports whether an Anthropic content block type is a reasoning block, which
-// cannot carry a cache_control breakpoint.
+// isThinkingBlock reports whether an Anthropic content block type is a reasoning block, on which
+// the API accepts no cache_control breakpoint.
 func isThinkingBlock(blockType string) bool {
 	return blockType == "thinking" || blockType == "redacted_thinking"
 }
@@ -168,7 +181,7 @@ func convertMessagesToAnthropic(messages []Message) (system string, msgs []anthr
 				Type:      "tool_result",
 				ToolUseID: msg.ToolCallID,
 				Content:   anthropicToolResultContent(msg),
-				IsError:   strings.HasPrefix(msg.Content, "error:"),
+				IsError:   msg.IsError,
 			})
 		case "assistant":
 			for _, b := range msg.Blocks {
@@ -193,11 +206,10 @@ func convertMessagesToAnthropic(messages []Message) (system string, msgs []anthr
 	return system, msgs
 }
 
-// anthropicToolInput converts a tool-call arguments string into the JSON
-// object Anthropic requires for tool_use.input. Empty arguments mean a
-// no-argument call ({}). Anything that fails to parse — or parses to a
-// non-object — is preserved verbatim under a well-known key instead of being
-// silently replaced with {}, so no argument data is ever dropped.
+// anthropicToolInput converts a tool-call arguments string into the JSON object Anthropic requires
+// for tool_use.input. Empty arguments mean a call with no arguments ({}). Arguments that fail to
+// parse, or that parse to something other than an object, are kept verbatim under the key
+// _malformed_arguments instead of being replaced with {}, so no argument data is dropped.
 func anthropicToolInput(arguments string) map[string]any {
 	if strings.TrimSpace(arguments) == "" {
 		return map[string]any{}
@@ -211,10 +223,10 @@ func anthropicToolInput(arguments string) map[string]any {
 
 // convertToolsToAnthropic advertises the tools without strict. A strict tool's arguments must be
 // written in the order its schema lists them, with optional ones skipped but never moved, and
-// Claude does not keep to one order: grep calls whose model meant to write output_mode and path
-// first, and its long pattern last, came out as {"pattern": "x", "output_mode": ...}, the path and
-// the real pattern lost, in 23 of 32 replays and 0 of 27 without strict. Each tool checks its own
-// arguments, as it does for every provider.
+// Claude does not keep to one order. A grep call whose model means to write output_mode and path
+// first, and its long pattern last, comes out as {"pattern": "x", "output_mode": ...}, with the
+// path and the real pattern lost. Each tool checks its own arguments, as it does for every
+// provider.
 func convertToolsToAnthropic(tools []ToolDefinition) []anthropicTool {
 	if len(tools) == 0 {
 		return nil
@@ -235,8 +247,8 @@ func convertToolsToAnthropic(tools []ToolDefinition) []anthropicTool {
 	return res
 }
 
-// anthropicEvent holds every field the handlers read from a Messages stream event. Each event is
-// decoded once into this struct, so fields that only some event types carry stay empty otherwise.
+// anthropicEvent has every field the handlers read from a Messages stream event. Each event is
+// decoded once into this struct, so a field that an event's type does not send stays empty.
 type anthropicEvent struct {
 	Type    string `json:"type"`
 	Index   int    `json:"index"`
@@ -250,8 +262,8 @@ type anthropicEvent struct {
 		Name      string `json:"name"`
 		Signature string `json:"signature"`
 		Data      string `json:"data"`
-		// Content is a compaction block's summary. Other block types carry content of other
-		// shapes, so it is decoded loosely.
+		// Content is a compaction block's summary. Other block types send content of other shapes,
+		// so it is decoded loosely.
 		Content any `json:"content"`
 	} `json:"content_block"`
 	Delta struct {
@@ -263,7 +275,7 @@ type anthropicEvent struct {
 		StopReason  *string               `json:"stop_reason"`
 		StopDetails *anthropicStopDetails `json:"stop_details"`
 	} `json:"delta"`
-	// Usage is the output-token count carried by message_delta.
+	// Usage is the output-token count that message_delta reports.
 	Usage anthropicUsage `json:"usage"`
 	Error struct {
 		Type    string `json:"type"`
@@ -310,8 +322,8 @@ type anthropicAccumulator struct {
 	toolCallsByIndex map[int]*ToolCall
 	toolArgsByIndex  map[int]*strings.Builder
 	toolCallIndices  []int
-	// reasoning holds thinking blocks in the order the model produced them, and reasoningByIndex
-	// locates the block that a delta with a given content index belongs to.
+	// reasoning lists the thinking blocks in the order the model produced them, and
+	// reasoningByIndex finds the block that a delta with a given content index belongs to.
 	reasoning        []*anthropicBlockAcc
 	reasoningByIndex map[int]*anthropicBlockAcc
 	// compaction is the block a compaction request returned, whole in its content_block_start.
@@ -340,8 +352,8 @@ func (a *anthropicAccumulator) handle(eventType, data string, onReasoning, onDel
 
 	var ev anthropicEvent
 	if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
-		// Non-empty stream data that is not JSON is a protocol violation, not
-		// an ignorable event; surface it like the responses handler does.
+		// Stream data that is neither empty nor JSON breaks the protocol, so it is reported as an
+		// error, as the Responses handler does.
 		snippet := trimmed
 		count := 0
 		for i := range snippet {
@@ -534,11 +546,6 @@ func anthropicEffort(effort string) string {
 	return effort
 }
 
-// errIncompleteStream reports an Anthropic stream that ended without a stop reason: the
-// connection closed cleanly before the response was complete, so its last content block, such as
-// a tool call's arguments, may be cut short.
-var errIncompleteStream = errors.New("anthropic stream ended before the response was complete")
-
 func (a *anthropicAccumulator) result() (Message, *TokenUsage) {
 	totalDuration := time.Since(a.startTime)
 	var ttft time.Duration
@@ -612,15 +619,15 @@ func anthropicRequestFor(model config.Model, messages []Message, tools []ToolDef
 		Speed:     model.Speed,
 	}
 	if model.ThinkingEnabled() {
-		reqPayload.Thinking = &anthropicThinking{Type: "adaptive", Display: "summarized"}
+		reqPayload.Thinking = &anthropicThinking{Type: "adaptive", Display: cmp.Or(model.ThinkingDisplay, "summarized")}
 	}
 	if model.Effort != "" {
 		reqPayload.OutputConfig = &anthropicOutputConfig{Effort: anthropicEffort(model.Effort)}
 	}
-	// Prompt caching: one breakpoint at the end of the system prompt, one at
-	// the end of the tool list, and one at the end of the conversation. The
-	// stable prefix (system + tools + history) is then served from cache on
-	// subsequent turns and only the new tail is billed at full rate.
+	// Prompt caching has three breakpoints: one at the end of the system prompt, one at the end of
+	// the tool list and one at the end of the conversation. Later turns then read the unchanged
+	// prefix (system prompt, tools and history) from the cache, and only the new tail is billed at
+	// the full rate.
 	if systemPrompt != "" {
 		reqPayload.System = []anthropicContent{{
 			Type:         "text",
@@ -633,8 +640,8 @@ func anthropicRequestFor(model config.Model, messages []Message, tools []ToolDef
 	}
 	if n := len(reqPayload.Messages); n > 0 {
 		last := &reqPayload.Messages[n-1]
-		// Thinking blocks cannot carry cache_control, so the breakpoint goes on the
-		// last block that is not reasoning.
+		// The API accepts no cache_control on a thinking block, so the breakpoint goes on the last
+		// block that is not reasoning.
 		for i := len(last.Content) - 1; i >= 0; i-- {
 			if !isThinkingBlock(last.Content[i].Type) {
 				last.Content[i].CacheControl = ephemeralCache
@@ -669,8 +676,54 @@ func (c *Client) streamAnthropicOnce(
 	return c.sendAnthropic(ctx, provider, anthropicRequestFor(model, messages, tools), onReasoning, onDelta)
 }
 
-// sendAnthropic sends one streaming Messages API request with payload as its body.
+// sendAnthropic sends one streaming Messages API request with payload as its body. A request
+// rejected over an invalid thinking block is sent a second time without such blocks (see
+// WithThinkingDrop).
 func (c *Client) sendAnthropic(
+	ctx context.Context,
+	provider config.Provider,
+	payload anthropicRequest,
+	onReasoning func(string),
+	onDelta func(string),
+) (Message, *TokenUsage, time.Duration, bool, error) {
+	drop := thinkingDropFrom(ctx)
+	// The setting needs thinking to be on. For a model configured with thinking off it is sent only
+	// after a refusal, since a conversation may have moved to a model or endpoint that takes no
+	// thinking options at all.
+	if *drop && payload.Thinking != nil {
+		payload.dropInvalidThinking()
+		return c.sendAnthropicOnce(ctx, provider, payload, onReasoning, onDelta)
+	}
+	msg, usage, retryAfter, retryable, err := c.sendAnthropicOnce(ctx, provider, payload, onReasoning, onDelta)
+	if !isInvalidThinking(err) {
+		return msg, usage, retryAfter, retryable, err
+	}
+	logging.L().Warn("invalid thinking blocks; sending the request again without them", "model", payload.Model, "error", err.Error())
+	if !*drop && c.OnThinkingDropped != nil {
+		c.OnThinkingDropped()
+	}
+	*drop = true
+	payload.dropInvalidThinking()
+	return c.sendAnthropicOnce(ctx, provider, payload, onReasoning, onDelta)
+}
+
+// anthropicBetas returns the beta names payload needs, for the anthropic-beta header.
+func anthropicBetas(payload anthropicRequest) []string {
+	var betas []string
+	if payload.Compaction != nil || carriesCompaction(payload.Messages) {
+		betas = append(betas, anthropicCompactionBeta)
+	}
+	if payload.Thinking != nil && payload.Thinking.Display == "titles" {
+		betas = append(betas, anthropicThinkingTitlesBeta)
+	}
+	if payload.Thinking != nil && payload.Thinking.BlockBinding != nil {
+		betas = append(betas, anthropicThinkingBindingBeta)
+	}
+	return betas
+}
+
+// sendAnthropicOnce sends one streaming Messages API request with payload as its body.
+func (c *Client) sendAnthropicOnce(
 	ctx context.Context,
 	provider config.Provider,
 	payload anthropicRequest,
@@ -690,8 +743,8 @@ func (c *Client) sendAnthropic(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("anthropic-version", AnthropicVersion)
-	if payload.Compaction != nil || carriesCompaction(payload.Messages) {
-		req.Header.Set("anthropic-beta", anthropicCompactionBeta)
+	if betas := anthropicBetas(payload); len(betas) > 0 {
+		req.Header.Set("anthropic-beta", strings.Join(betas, ","))
 	}
 	if key := config.ResolveAPIKey(provider.APIKey); key != "" {
 		req.Header.Set("x-api-key", key)
@@ -706,7 +759,7 @@ func (c *Client) sendAnthropic(
 	if err != nil {
 		return Message{}, nil, retryAfter, retryable, err
 	}
-	// Every complete response carries a stop reason in message_delta. Without one the reply is
+	// Every complete response gives a stop reason in message_delta. Without one the reply is
 	// partial and must not be used; it is retried when no output has been shown yet.
 	if acc.finishReason == "" {
 		return Message{}, nil, 0, acc.firstToken.IsZero(), errIncompleteStream
@@ -716,7 +769,7 @@ func (c *Client) sendAnthropic(
 	return msg, usage, 0, false, nil
 }
 
-// carriesCompaction reports whether msgs hold a compaction block.
+// carriesCompaction reports whether msgs contain a compaction block.
 func carriesCompaction(msgs []anthropicMessage) bool {
 	for _, m := range msgs {
 		for _, b := range m.Content {
@@ -728,10 +781,10 @@ func carriesCompaction(msgs []anthropicMessage) bool {
 	return false
 }
 
-// compactAnthropic asks the Messages API to compact messages on demand (beta
-// compact-2026-09-04): the request is the conversation's own request, with the same system
-// prompt, tools, thinking, effort and speed, so it reads the conversation's prompt cache, plus
-// the compaction parameter. The reply is one signed compaction block.
+// compactAnthropic asks the Messages API to compact messages on demand (beta compact-2026-09-04).
+// The request is the one the conversation sends, with the same system prompt, tools, thinking,
+// effort and speed, plus the compaction parameter, so it reads the conversation's prompt cache. The
+// reply is one signed compaction block.
 func (c *Client) compactAnthropic(ctx context.Context, provider config.Provider, model config.Model, messages []Message, tools []ToolDefinition) (Message, error) {
 	payload := anthropicRequestFor(model, messages, tools)
 	payload.Compaction = &anthropicCompaction{Type: "summarize"}
@@ -758,12 +811,12 @@ func (c *Client) compactAnthropic(ctx context.Context, provider config.Provider,
 	return Message{}, noSummaryError(usage)
 }
 
-// noSummaryError explains a compaction request that returned no summary, from the stop reason of
-// its summarization call.
+// noSummaryError explains a compaction request that returned no summary, or only a part of one,
+// from the stop reason of its summarization call.
 func noSummaryError(usage *TokenUsage) error {
 	switch usage.FinishReason {
-	case "length":
-		return errors.New("no summary came back: it was cut off at the output limit")
+	case "length", "max_tokens":
+		return errors.New("no whole summary came back: it was cut off at the output limit")
 	case "tool_calls":
 		return errSummaryToolCall
 	case "refusal":
@@ -774,6 +827,6 @@ func noSummaryError(usage *TokenUsage) error {
 	case "stop", "":
 		return ErrEmptySummary
 	default:
-		return fmt.Errorf("no summary came back (stop reason %s)", usage.FinishReason)
+		return fmt.Errorf("no whole summary came back (stop reason %s)", usage.FinishReason)
 	}
 }

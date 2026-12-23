@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 
 	"hmj-agent/v2/internal/terminal/theme"
@@ -42,7 +44,7 @@ func padCell(s string, width int, align Alignment) string {
 
 func isSeparatorRow(line string) bool {
 	trimmed := strings.TrimSpace(line)
-	// A lone "|" is both prefix and suffix; it needs two pipes to hold cells.
+	// A lone "|" is both prefix and suffix, and a row needs two pipes to have a cell.
 	if len(trimmed) < 2 || !strings.HasPrefix(trimmed, "|") || !strings.HasSuffix(trimmed, "|") {
 		return false
 	}
@@ -67,15 +69,34 @@ func isSeparatorRow(line string) bool {
 	return true
 }
 
+// parseCells splits a table row into its cells at each pipe. A pipe after a backslash belongs
+// to its cell and is shown without the backslash, also inside a code span, as GitHub Flavored
+// Markdown has it: it is how a cell shows a shell pipeline or a regular expression.
 func parseCells(line string) []string {
 	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimSuffix(strings.TrimPrefix(trimmed, "|"), "|")
-	rawCells := strings.Split(trimmed, "|")
-	cells := make([]string, len(rawCells))
-	for i, c := range rawCells {
-		// A Tab would jump to the next tab stop and push the cell's border out of line.
-		cells[i] = strings.ReplaceAll(strings.TrimSpace(c), "\t", " ")
+	trimmed = strings.TrimPrefix(trimmed, "|")
+	if strings.HasSuffix(trimmed, "|") && !strings.HasSuffix(trimmed, `\|`) {
+		trimmed = strings.TrimSuffix(trimmed, "|")
 	}
+	var cells []string
+	var cell strings.Builder
+	end := func() {
+		// A Tab would jump to the next tab stop and push the cell's border out of line.
+		cells = append(cells, strings.ReplaceAll(strings.TrimSpace(cell.String()), "\t", " "))
+		cell.Reset()
+	}
+	for i := 0; i < len(trimmed); i++ {
+		switch {
+		case trimmed[i] == '\\' && i+1 < len(trimmed) && trimmed[i+1] == '|':
+			cell.WriteByte('|')
+			i++
+		case trimmed[i] == '|':
+			end()
+		default:
+			cell.WriteByte(trimmed[i])
+		}
+	}
+	end()
 	return cells
 }
 
@@ -221,7 +242,7 @@ func parseCellMarkdown(s string) cellLine {
 			if text, dest, n, ok := markdownLink(s[i:]); ok {
 				if webURL, fileURL, path := linkTarget(dest); webURL != "" || fileURL != "" {
 					flush()
-					// The label's own markers are dropped, as inside bold
+					// The label's own markers are dropped, as inside bold.
 					label := parseCellMarkdown(text).plain()
 					if webURL != "" {
 						spans = append(spans, cellSpan{label, styleLink, webURL})
@@ -323,7 +344,7 @@ func splitCellWord(w cellLine, width int) ([]cellLine, int) {
 	for _, sp := range w {
 		var piece strings.Builder
 		for _, r := range sp.text {
-			rw := VisibleWidth(string(r))
+			rw := runeWidth(r)
 			if curWidth > 0 && curWidth+rw > width {
 				if piece.Len() > 0 {
 					cur = append(cur, cellSpan{piece.String(), sp.style, sp.url})
@@ -487,7 +508,8 @@ func scaleColumnWidths(colWidths []int, availContent int) []int {
 }
 
 // allocateWideColumns keeps narrow columns at their natural width and splits remWide
-// among the wide columns in proportion to their natural widths (floor of 10 cells).
+// among the wide columns in proportion to their natural widths (floor of 10 cells). remWide
+// must be at least 10 cells for each wide column.
 func allocateWideColumns(colWidths, wideIndices []int, wideNaturalSum, remWide int) []int {
 	res := make([]int, len(colWidths))
 	copy(res, colWidths)
@@ -497,14 +519,15 @@ func allocateWideColumns(colWidths, wideIndices []int, wideNaturalSum, remWide i
 		res[idx] = share
 		allocated += share
 	}
-	diff := remWide - allocated
-	maxIdx := wideIndices[0]
-	for _, idx := range wideIndices {
-		if res[idx] > res[maxIdx] {
-			maxIdx = idx
-		}
+	widest := func() int {
+		return slices.MaxFunc(wideIndices, func(a, b int) int { return cmp.Compare(res[a], res[b]) })
 	}
-	res[maxIdx] += diff
+	// Columns raised to the floor can push the sum over remWide. The excess comes off the widest
+	// column one cell at a time, so it is shared and no column ends up below the floor.
+	for ; allocated > remWide; allocated-- {
+		res[widest()]--
+	}
+	res[widest()] += remWide - allocated
 	return res
 }
 
@@ -524,7 +547,7 @@ func renderTableWidth() int {
 	return maxTableWidth
 }
 
-// tableGlyphs holds the characters used to draw a table grid.
+// tableGlyphs is the set of characters that draw a table grid.
 type tableGlyphs struct {
 	tl, tr, bl, br, tm, bm, mm string
 	hl, vl, lm, rm             string
@@ -646,7 +669,8 @@ func writeTableData(b *strings.Builder, rows [][]string, colWidths []int, align 
 	}
 }
 
-// Render renders the table into an aligned, beautifully formatted box-drawing grid.
+// Render draws the table as an aligned grid no wider than the terminal, with box-drawing
+// characters when colour is on and ASCII otherwise.
 func (t *Table) Render() string {
 	return t.render(renderTableWidth())
 }

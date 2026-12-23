@@ -42,7 +42,7 @@ func TestBlocksHaveOneBlankLineBetweenThem(t *testing.T) {
 	cfg := config.Config{Providers: map[string]config.Provider{
 		"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 	}}
-	runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{fakeTool{}})
+	runner := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{fakeTool{}})
 	conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 	out := theme.StripANSI(captureOutput(t, func() {
 		if err := runner.Run(context.Background(), conv, "question"); err != nil {
@@ -64,8 +64,8 @@ func TestBlocksHaveOneBlankLineBetweenThem(t *testing.T) {
 }
 
 // TestTurnStartsWithOneBlankLine checks that whatever a turn prints first, a tool call or text,
-// comes after exactly one blank line below the prompt: a tool call brings its own, which a blank
-// line printed at the start of the turn used to double.
+// comes after exactly one blank line below the prompt: a tool call prints its own, so the turn
+// must not print another at its start.
 func TestTurnStartsWithOneBlankLine(t *testing.T) {
 	for _, first := range []string{"tool", "text"} {
 		t.Run(first, func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestTurnStartsWithOneBlankLine(t *testing.T) {
 			cfg := config.Config{Providers: map[string]config.Provider{
 				"p": {BaseURL: server.URL, API: "responses", Models: []config.Model{{ID: "m"}}},
 			}}
-			runner := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{fakeTool{}})
+			runner := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{fakeTool{}})
 			conv := &session.Conversation{Model: config.ModelRef{Provider: "p", Model: "m"}}
 			out := theme.StripANSI(captureOutput(t, func() {
 				if err := runner.Run(context.Background(), conv, "question"); err != nil {

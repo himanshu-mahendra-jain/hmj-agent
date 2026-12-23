@@ -1,0 +1,97 @@
+name: Go checks and tests
+
+# Runs when a pull request is opened, updated or reopened. It can also be run by hand from the
+# Actions tab ("Run workflow"), which is how main itself is checked. It also runs every Monday
+# at 04:30 UTC, so a vulnerability published for a dependency or for Go is reported within a
+# week even when nothing is committed.
+#
+# There is no run on a push to main. The rule for main lets a pull request merge only when it
+# is up to date with main and the "test" job has passed, so the run of the pull request has
+# already tested what main gets. The release workflow runs the same checks again on the tagged
+# commit.
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4 * * 1'
+
+# This workflow only reads the repository.
+permissions:
+  contents: read
+
+# A new commit on a pull request cancels the run of the commit before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# bash is named explicitly because GitHub then runs it with pipefail, so a step fails when any
+# command in a pipe fails. With no shell named, only the last command of a pipe is checked.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Format, vet, test & vulnerability scan
+    runs-on: ubuntu-26.04
+    # A run takes a few minutes. The limit ends a job that hangs, which GitHub would otherwise
+    # leave running for six hours.
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      # These steps run the targets that a local `make` runs, so CI checks what the Makefile
+      # checks.
+      - name: Check Formatting, go fix & Vet
+        run: make check
+
+      # GitHub's Ubuntu runners come with shellcheck installed.
+      - name: Lint install.sh
+        run: make shellcheck
+
+      - name: Scan For Known Vulnerabilities
+        run: make vuln
+
+      - name: Run Tests
+        run: make test
+
+      # Only in the weekly run: a linter release later than the pinned one is no reason to fail a
+      # pull request. It is the last step, so that a pin that is behind fails the run only after
+      # the scan and the tests have reported.
+      - name: Check The Pinned Tools For Newer Releases
+        if: github.event_name == 'schedule'
+        run: make outdated
+
+  # Releases include an arm64 binary, and the job above runs on amd64. This job runs the tests
+  # on an arm64 runner. It is left out of pull requests, so that it is not one more check that
+  # every merge waits for: it runs weekly and when the workflow is started by hand.
+  test-arm64:
+    name: Test on arm64
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Run Tests
+        run: make test

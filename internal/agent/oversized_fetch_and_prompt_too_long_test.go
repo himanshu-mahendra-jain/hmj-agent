@@ -14,10 +14,10 @@ import (
 	"hmj-agent/v2/internal/tools"
 )
 
-// Regression tests for a session that stopped for good: a fetch_url of googlesource's
-// Notification.java?format=TEXT returned 823 KB of base64 on one line, the next request was
-// 1.2M tokens, Anthropic answered "prompt is too long", and the saved conversation failed the
-// same way on every later request.
+// These tests cover a tool result large enough to fill the context window. A fetch_url of a
+// base64 page (googlesource's Notification.java?format=TEXT) returns 823 KB on one line. Sent
+// whole, it makes the next request 1.2M tokens, Anthropic answers "prompt is too long", and the
+// saved conversation fails the same way on every later request.
 
 // anthropicStream answers with the given Anthropic stream events.
 func anthropicStream(events ...string) http.HandlerFunc {
@@ -55,7 +55,8 @@ func anthropicText(text string) http.HandlerFunc {
 	)
 }
 
-// The Anthropic API's answer to the incident's request, as it came.
+// anthropicPromptTooLong is the Anthropic API's answer to a request over the model's context
+// window.
 var anthropicPromptTooLong = statusReply(http.StatusBadRequest,
 	`{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1200054 tokens > 1000000 maximum"},"request_id":"req_011CgHhUsPCENWa6Z3FtNXNf"}`)
 
@@ -68,7 +69,7 @@ func runFetchTurn(t *testing.T, pageURL string, replies ...http.HandlerFunc) ([]
 	t.Cleanup(func() { tools.SetFetchDir("") })
 	p := newScriptedProvider(t, append([]http.HandlerFunc{anthropicToolCall("fetch_url", `{"url":"`+pageURL+`"}`)}, replies...)...)
 	cfg := p.config("anthropic")
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{&tools.FetchURLTool{}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{&tools.FetchURLTool{}})
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 	captureOutput(t, func() {
 		if err := r.Run(context.Background(), conv, "why is the notification text cut at 1024?"); err != nil {
@@ -80,7 +81,7 @@ func runFetchTurn(t *testing.T, pageURL string, replies ...http.HandlerFunc) ([]
 
 // One 800 KB line from fetch_url, base64 or not, adds at most about MaxFetchOutputBytes to the
 // next request.
-func TestRegressionOneHugeFetchedLineStaysSmall(t *testing.T) {
+func TestOneHugeFetchedLineStaysSmall(t *testing.T) {
 	java := strings.Repeat("    static final int MAX_CHARSEQUENCE_LENGTH = 1024; // limit\n", 14000) // ~800 KB
 	bodies := map[string]string{
 		"base64 source":        base64.StdEncoding.EncodeToString([]byte(java)),
@@ -110,11 +111,11 @@ func TestRegressionOneHugeFetchedLineStaysSmall(t *testing.T) {
 
 // When Anthropic still finds the prompt too long, the large result is removed, the turn goes on,
 // and the conversation keeps the removal, so it can be sent again.
-func TestRegressionAnthropicPromptTooLongIsRecovered(t *testing.T) {
+func TestAnthropicPromptTooLongIsRecovered(t *testing.T) {
 	t.Chdir(t.TempDir())
 	p := newScriptedProvider(t, anthropicToolCall("big", "{}"), anthropicPromptTooLong, anthropicText("done"))
 	cfg := p.config("anthropic")
-	r := NewRunnerWithTools(chat.NewClient(cfg), cfg, []tools.Tool{bigTool{size: 200 * 1024}})
+	r := NewRunnerWithTools(chat.NewClient(cfg), []tools.Tool{bigTool{size: 200 * 1024}})
 	conv := &session.Conversation{ID: "1", Model: mockModel}
 	captureOutput(t, func() {
 		if err := r.Run(context.Background(), conv, "go on"); err != nil {

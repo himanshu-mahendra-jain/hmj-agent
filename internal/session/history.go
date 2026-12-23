@@ -22,11 +22,11 @@ var ErrHistoryNotSaved = errors.New("the earlier turns were not kept for /histor
 
 // The messages a compaction replaces are kept in the conversation's history file, one JSON message
 // per line, for /history only; they are never sent again. Only the first ArchivedBytes of the file
-// count: a write that the conversation file never recorded, because hmj stopped in between, is ignored
-// and overwritten by the next one.
+// count: a write that the conversation file never recorded, because hmj stopped in between, is
+// ignored and overwritten by the next one.
 
-// historyRoot returns the directory that holds the conversations' history files, in the
-// session directory, or "" when the conversations are not saved.
+// historyRoot returns the directory that contains the conversations' history files, in the session
+// directory, or "" when the conversations are not saved.
 func (sm *SessionManager) historyRoot() string {
 	if sm.dir == "" {
 		return ""
@@ -42,9 +42,10 @@ func (sm *SessionManager) historyPath(id string) string {
 	return ""
 }
 
-// pruneHistory removes the history files of conversations without a conversation file once
-// orphanScratchMaxIdle has passed, since another hmj may have just created the conversation.
-func (sm *SessionManager) pruneHistory() {
+// pruneHistory removes the history files of deleted conversations (orphan reports which those
+// are) once orphanScratchMaxIdle has passed, since another hmj may have just created the
+// conversation.
+func (sm *SessionManager) pruneHistory(orphan func(id string) bool) {
 	root := sm.historyRoot()
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -57,7 +58,7 @@ func (sm *SessionManager) pruneHistory() {
 			continue
 		}
 		info, err := e.Info()
-		if _, exists := sm.Conversations[id]; !exists && err == nil && now.Sub(info.ModTime()) > orphanScratchMaxIdle {
+		if err == nil && now.Sub(info.ModTime()) > orphanScratchMaxIdle && orphan(id) {
 			if err := os.Remove(filepath.Join(root, e.Name())); err != nil {
 				logging.L().Warn("orphaned history not removed", "file", e.Name(), "error", err.Error())
 			}
@@ -103,15 +104,27 @@ func (c *Conversation) archive(msgs []chat.Message) error {
 	if err != nil {
 		return err
 	}
-	// A file shorter than the mark lost its end; the new messages follow what is left.
 	offset := c.ArchivedBytes
+	added := buf.Bytes()
 	if info, err := f.Stat(); err == nil && info.Size() < offset {
+		// The file lost its end, and the new messages follow what is left. When that stops within
+		// a line, the line is ended first, so the damage stays in one line, which EarlierMessages
+		// passes over.
 		offset = info.Size()
+		last := []byte{'\n'}
+		if offset > 0 {
+			if _, err := f.ReadAt(last, offset-1); err != nil {
+				return errors.Join(err, f.Close())
+			}
+		}
+		if last[0] != '\n' {
+			added = append([]byte{'\n'}, added...)
+		}
 	}
 	if err := f.Truncate(offset); err != nil {
 		return errors.Join(err, f.Close())
 	}
-	if _, err := f.WriteAt(buf.Bytes(), offset); err != nil {
+	if _, err := f.WriteAt(added, offset); err != nil {
 		return errors.Join(err, f.Close())
 	}
 	if err := f.Sync(); err != nil {
@@ -120,13 +133,14 @@ func (c *Conversation) archive(msgs []chat.Message) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	c.ArchivedBytes = offset + int64(buf.Len())
+	c.ArchivedBytes = offset + int64(len(added))
 	return nil
 }
 
 // EarlierMessages returns the messages that compactions replaced, oldest first, as archive kept
-// them. A conversation compacted before history files existed, or never compacted, has none. When
-// the file cannot be read in full, the messages read before the fault are returned with the error.
+// them. A conversation compacted before history files existed, or never compacted, has none. A
+// line that cannot be read is passed over, and the messages of all the others are returned with
+// an error that names the first such line.
 func (c *Conversation) EarlierMessages() ([]chat.Message, error) {
 	if c.HistoryPath == "" {
 		return append([]chat.Message(nil), c.archived...), nil
@@ -141,21 +155,23 @@ func (c *Conversation) EarlierMessages() ([]chat.Message, error) {
 	defer f.Close()
 
 	var msgs []chat.Message
+	var damaged error
 	r := bufio.NewReader(io.LimitReader(f, c.ArchivedBytes))
 	for line := 1; ; line++ {
 		data, err := r.ReadBytes('\n')
 		if len(data) > 0 {
 			var m chat.Message
-			if jerr := json.Unmarshal(data, &m); jerr != nil {
-				return msgs, fmt.Errorf("%s line %d: %w", c.HistoryPath, line, jerr)
+			if jerr := json.Unmarshal(data, &m); jerr == nil {
+				msgs = append(msgs, m)
+			} else if damaged == nil {
+				damaged = fmt.Errorf("%s line %d: %w", c.HistoryPath, line, jerr)
 			}
-			msgs = append(msgs, m)
 		}
 		if err == io.EOF {
-			return msgs, nil
+			return msgs, damaged
 		}
 		if err != nil {
-			return msgs, err
+			return msgs, errors.Join(damaged, err)
 		}
 	}
 }

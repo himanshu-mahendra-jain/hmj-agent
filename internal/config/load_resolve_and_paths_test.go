@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,11 @@ func TestLoadConfigRejectsBadFiles(t *testing.T) {
 		{name: "whitespace only is empty", body: " \n\t\n", empty: true},
 		{name: "invalid JSON", body: `{"providers": `, wantErr: "config.json"},
 		{name: "provider without baseUrl", body: `{"providers":{"p":{"apiKey":"x"}}}`, wantErr: "provider p has no baseUrl"},
+		{name: "baseUrl without a scheme", body: `{"providers":{"p":{"baseUrl":"localhost:8080/v1"}}}`, wantErr: `provider p has an invalid baseUrl "localhost:8080/v1"`},
+		{name: "baseUrl of another scheme", body: `{"providers":{"p":{"baseUrl":"file:///tmp/x"}}}`, wantErr: "it must be an http:// or https:// address"},
+		{name: "baseUrl without a host", body: `{"providers":{"p":{"baseUrl":"https:///v1"}}}`, wantErr: "invalid baseUrl"},
+		{name: "model without an id", body: `{"providers":{"p":{"baseUrl":"https://x","models":[{"name":"M"}]}}}`, wantErr: "provider p has a model without an id"},
+		{name: "model listed twice", body: `{"providers":{"p":{"baseUrl":"https://x","models":[{"id":"m"},{"id":"m","speed":"fast"}]}}}`, wantErr: "provider p lists model m twice"},
 		{name: "unknown api", body: `{"providers":{"p":{"baseUrl":"https://x","api":"bogus"}}}`, wantErr: `unknown api "bogus"`},
 		{name: "unknown effort", body: `{"providers":{"p":{"baseUrl":"https://x","models":[{"id":"m","effort":"ultra"}]}}}`, wantErr: `unknown effort "ultra"`},
 		{name: "unknown thinking", body: `{"providers":{"p":{"baseUrl":"https://x","models":[{"id":"m","thinking":"on"}]}}}`, wantErr: `unknown thinking "on"`},
@@ -104,8 +110,18 @@ func TestReloadConfigKeepsCurrentOnFailure(t *testing.T) {
 			t.Errorf("current config not returned: %+v", got)
 		}
 	})
+	t.Run("no models keeps current", func(t *testing.T) {
+		path := writeCovConfig(t, `{"providers":{"new":{"baseUrl":"https://new","models":[]}}}`)
+		got, err := ReloadConfig(path, current)
+		if err == nil || !strings.Contains(err.Error(), "no models configured") {
+			t.Fatalf("error = %v, want 'no models configured'", err)
+		}
+		if _, ok := got.Providers["keep"]; !ok {
+			t.Errorf("current config not returned: %+v", got)
+		}
+	})
 	t.Run("valid file replaces current", func(t *testing.T) {
-		path := writeCovConfig(t, `{"providers":{"new":{"baseUrl":"https://new"}}}`)
+		path := writeCovConfig(t, `{"providers":{"new":{"baseUrl":"https://new","models":[{"id":"m"}]}}}`)
 		got, err := ReloadConfig(path, current)
 		if err != nil {
 			t.Fatalf("ReloadConfig: %v", err)
@@ -275,15 +291,24 @@ func TestDefaultSessionDirEnvOverrideAndProjectScope(t *testing.T) {
 	}
 }
 
-func TestFindProjectRootFallsBackToWorkingDirectory(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := findProjectRoot(); got != wd {
-		t.Errorf("findProjectRoot without .git = %q, want cwd %q", got, wd)
+// TestFindProjectRoot checks that the nearest directory with a .git entry is the root, and the
+// working directory where there is none. It looks at no real directory, since one above the
+// test's own may have a .git.
+func TestFindProjectRoot(t *testing.T) {
+	const wd = "/work/project/sub/dir"
+	for _, tc := range []struct {
+		entries []string
+		want    string
+	}{
+		{nil, wd},
+		{[]string{"/work/project/.git"}, "/work/project"},
+		{[]string{"/.git", "/work/project/sub/.git"}, "/work/project/sub"},
+		{[]string{wd + "/.git", "/work/project/.git"}, wd},
+		{[]string{"/.git"}, "/"},
+	} {
+		if got := findProjectRoot(wd, func(path string) bool { return slices.Contains(tc.entries, path) }); got != tc.want {
+			t.Errorf("findProjectRoot with %q = %q, want %q", tc.entries, got, tc.want)
+		}
 	}
 }
 
@@ -338,7 +363,8 @@ func TestWireAPIInferenceFromURLShapes(t *testing.T) {
 }
 
 func TestLoadConfigReadError(t *testing.T) {
-	// A directory is readable as a path but not as file content; the error is returned, not swallowed.
+	// A directory can be opened as a path but not read as a file, and LoadConfig must return that
+	// error.
 	if _, err := LoadConfig(t.TempDir()); err == nil {
 		t.Error("LoadConfig on a directory should fail")
 	}

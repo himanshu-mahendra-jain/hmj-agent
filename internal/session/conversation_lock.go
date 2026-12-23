@@ -33,11 +33,12 @@ func (e openElsewhereError) Error() string {
 
 func (e openElsewhereError) Is(target error) bool { return target == ErrOpenElsewhere }
 
-// conversationLock holds the write lock on a conversation's lock file, <id>.lock beside its
-// conversation file, while an hmj has the conversation open. It is an open file description
-// lock (F_OFD_SETLK): it belongs to the open file, not the process, so two SessionManagers in one
-// process exclude each other as two hmj processes do, and the kernel releases it when hmj exits,
-// however it ends. The file holds the holder's process ID for the message another hmj shows.
+// conversationLock is the write lock on a conversation's lock file, <id>.lock beside its
+// conversation file, which an hmj keeps while it has the conversation open. It is an open file
+// description lock (F_OFD_SETLK): it belongs to the open file, not the process, so two
+// SessionManagers in one process exclude each other as two hmj processes do, and the kernel
+// releases it when hmj exits, however it ends. The file contains its owner's process ID, which
+// another hmj shows in its message.
 type conversationLock struct {
 	f *os.File
 }
@@ -94,7 +95,7 @@ func lockedElsewhere(path string) (int, bool) {
 func lockHolder(f *os.File) int {
 	buf := make([]byte, 20)
 	n, err := f.ReadAt(buf, 0)
-	if err != nil && !errors.Is(err, io.EOF) { // EOF: the whole short file was read
+	if err != nil && !errors.Is(err, io.EOF) { // EOF means that the whole file was read, which is no failure.
 		return 0
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(buf[:n])))

@@ -14,11 +14,11 @@ import (
 	"hmj-agent/v2/internal/terminal/theme"
 )
 
-// titleInstruction is the system message of the request that names a conversation. The request
-// carries no guidelines or tools, so the instruction is the whole brief.
+// titleInstruction is the system message of the request that names a conversation. The request has
+// no guidelines or tools, so the instruction is the whole brief.
 const titleInstruction = "Write a 3–6 word title for this conversation. Reply with the title only: no quotes, no punctuation at the end, no markdown."
 
-// Limits that keep the title request small and the title short.
+// These limits keep the title request small and the title short.
 const (
 	titlePromptRunes = 1000 // the first user prompt sent to the model
 	titleReplyRunes  = 300  // the assistant's first reply sent to the model
@@ -38,8 +38,8 @@ var errTitleToolCall = errors.New("the model called a tool instead of writing a 
 
 // maybeGenerateTitle replaces the automatic name of a conversation with one the model writes from
 // its first exchange. It runs once, after the first turn has finished normally, and only while the
-// name is still automatic; the first turn after a compaction is not a first exchange. It is silent: a failure, a cancelled turn or an empty title leaves the
-// heuristic name in place.
+// name is still automatic; the first turn after a compaction is not a first exchange. It is silent:
+// a failure, a cancelled turn or an empty title leaves the heuristic name in place.
 func (r *Runner) maybeGenerateTitle(ctx context.Context, conv *session.Conversation, prompt, reply string) {
 	if !conv.AutoTitled || conv.UserMessageCount() != 1 || conv.IsCompacted() || ctx.Err() != nil {
 		return
@@ -62,8 +62,8 @@ func (r *Runner) maybeGenerateTitle(ctx context.Context, conv *session.Conversat
 
 // generateTitle asks the model named by ref for a title for the exchange. The request is sent on a
 // copy of the client that caps the output and keeps reasoning to a minimum (see titleSettings),
-// with no retries, and it carries no tools and only the instruction and the truncated exchange,
-// not the transcript.
+// with no retries. It has no tools, and only the instruction and the truncated exchange, not the
+// transcript.
 func (r *Runner) generateTitle(ctx context.Context, ref config.ModelRef, prompt, reply string) (string, error) {
 	request := []chat.Message{
 		{Role: "system", Content: titleInstruction},

@@ -2,8 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -15,6 +18,44 @@ func writeConfigFile(t *testing.T, content string, mode os.FileMode) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestSetProviderAPIAtTheSameTime checks that protocols saved for several providers at once, as a
+// health check does, are all in the file afterwards.
+func TestSetProviderAPIAtTheSameTime(t *testing.T) {
+	const n = 20
+	var providers []string
+	for i := range n {
+		providers = append(providers, fmt.Sprintf(`"p%d":{"baseUrl":"https://p%d.example/v1","models":[{"id":"m"}]}`, i, i))
+	}
+	path := writeConfigFile(t, `{"providers":{`+strings.Join(providers, ",")+`}}`, 0o600)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			if err := SetProviderAPI(path, fmt.Sprintf("p%d", i), APICompletions); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range cfg.Providers {
+		if p.API != APICompletions {
+			t.Errorf("the protocol of %s was lost", name)
+		}
+	}
+}
+
+// TestSetProviderAPILeavesANullAPI checks that "api": null counts as set, as any other value does,
+// so the member is not written a second time.
+func TestSetProviderAPILeavesANullAPI(t *testing.T) {
+	path := writeConfigFile(t, `{"providers":{"p":{"baseUrl":"https://p.example/v1","api":null,"models":[{"id":"m"}]}}}`, 0o600)
+	if err := SetProviderAPI(path, "p", APICompletions); !errors.Is(err, ErrProviderAPISet) {
+		t.Errorf("err = %v, want ErrProviderAPISet", err)
+	}
 }
 
 func TestSetProviderAPI(t *testing.T) {
@@ -51,6 +92,31 @@ func TestSetProviderAPI(t *testing.T) {
 		}
 		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
 			t.Errorf("mode = %o, want the original 644", fi.Mode().Perm())
+		}
+	})
+
+	t.Run("a linked config stays a link and its target is rewritten", func(t *testing.T) {
+		in := "{\n  \"providers\": {\n    \"p\": {\n      \"baseUrl\": \"https://p.example/v1\",\n      \"models\": [{ \"id\": \"m\" }]\n    }\n  }\n}\n"
+		target := writeConfigFile(t, in, 0o640)
+		link := filepath.Join(t.TempDir(), "config.json")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetProviderAPI(link, "p", "anthropic"); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("the config path is no longer a symbolic link: %v, %v", fi, err)
+		}
+		cfg, err := LoadConfig(target)
+		if err != nil || cfg.Providers["p"].API != "anthropic" {
+			t.Errorf("config read from the link's target = %+v, %v; want api anthropic", cfg.Providers, err)
+		}
+		if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o640 {
+			t.Errorf("target mode = %o, want the original 640", fi.Mode().Perm())
+		}
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(link), "config.json.*")); len(left) != 0 {
+			t.Errorf("temporary files left beside the link: %v", left)
 		}
 	})
 

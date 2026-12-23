@@ -7,14 +7,21 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
 
+// maxEscapeSeqBytes bounds an escape sequence. A key's sequence is a few bytes long; without a
+// bound, a stream of bytes that has no final byte would be swallowed for as long as it lasts.
+const maxEscapeSeqBytes = 64
+
+// readEscapeSeq returns the rest of the escape sequence whose ESC byte has been read, or "" for
+// the Esc key on its own.
 func readEscapeSeq(fd int) string {
 	var seq strings.Builder
 	b := make([]byte, 1)
-	for {
+	for seq.Len() < maxEscapeSeqBytes {
 		hasMore, pollErr := hasInputPending(uintptr(fd), 25*time.Millisecond)
 		if pollErr != nil || !hasMore {
 			break
@@ -39,6 +46,37 @@ func readEscapeSeq(fd int) string {
 		}
 	}
 	return seq.String()
+}
+
+// readRune completes the UTF-8 character that starts with first, a byte of 0x80 or more, from
+// the bytes that follow it on stdin. A terminal sends a character's bytes together, so each
+// is waited for only briefly, as in readEscapeSeq: after a stray byte, as a Latin-1 terminal
+// sends for "é", a blocking read would stall the menu until the next key. A byte that cannot
+// continue the character is that next key, returned as next with more set. The rune is
+// utf8.RuneError for a character that is cut short or invalid, and for a C1 control character
+// (U+0080 to U+009F), which a terminal would act on if it were drawn.
+func readRune(fd int, first byte) (r rune, next byte, more bool) {
+	buf := []byte{first}
+	b := make([]byte, 1)
+	for !utf8.FullRune(buf) {
+		pending, err := hasInputPending(uintptr(fd), 25*time.Millisecond)
+		if err != nil || !pending {
+			break
+		}
+		if n, err := os.Stdin.Read(b); err != nil || n == 0 {
+			break
+		}
+		if utf8.RuneStart(b[0]) {
+			next, more = b[0], true
+			break
+		}
+		buf = append(buf, b[0])
+	}
+	r, _ = utf8.DecodeRune(buf)
+	if r >= 0x80 && r <= 0x9f {
+		r = utf8.RuneError
+	}
+	return r, next, more
 }
 
 // StartHaltListener listens for the Escape key (or Ctrl+C) while the agent is running. On one,
@@ -144,8 +182,8 @@ func ListenForKeys(onHalt func(key string), onBackground func()) func() {
 
 	return func() {
 		close(done)
-		// Wait until the listener has stopped reading, so it cannot swallow a key meant
-		// for the prompt or menu that follows the turn.
+		// Wait until the listener has stopped reading, so it cannot take a key meant for the
+		// prompt or menu that follows the turn.
 		<-exited
 		setTermios(fd, oldTermios)
 	}

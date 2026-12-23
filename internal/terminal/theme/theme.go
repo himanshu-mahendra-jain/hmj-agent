@@ -3,12 +3,12 @@
 // Design goals:
 //   - One semantic name per visual role, so the palette can be retuned in place.
 //   - Automatic no-colour fallback: when stdout is not a TTY (pipes, files,
-//     `go test`, `less`, CI) or NO_COLOR is set, every style helper degrades to
+//     `go test`, `less`, CI) or NO_COLOR is set, every style helper returns
 //     the plain string. Callers can therefore do all layout maths on the exact
 //     text they pass in and never count escape bytes.
 //   - Explicit reset helpers for content we do not control (model prose, file
 //     contents, command output): a stray escape sequence from that text can
-//     otherwise bleed into and wreck everything printed afterwards.
+//     otherwise restyle everything printed after it.
 package theme
 
 import (
@@ -18,7 +18,7 @@ import (
 	"golang.org/x/term"
 )
 
-// SGR parameter codes.
+// These are SGR parameter codes.
 const (
 	resetParam     = "0"
 	paramBold      = "1"
@@ -27,7 +27,8 @@ const (
 	paramUnderline = "4"
 	paramReverse   = "7"
 
-	// 256-color palette codes matching s.png (dark scheme)
+	// These are the 256-color palette codes of the default scheme, which is chosen for a
+	// dark background.
 	cBlue      = "38;5;111" // #87afff - prompt, user label, accent, link url
 	cText      = "38;5;189" // #d7d7ff - default text, diff context, messages, args
 	cGreen     = "38;5;114" // #87d787 - added text, prose / assistant text
@@ -81,7 +82,7 @@ type rowStyle struct {
 	text []string
 }
 
-// DefaultPalette is the exact dark color scheme matching s.png.
+// DefaultPalette is the default color scheme, chosen for a dark background.
 func DefaultPalette() Palette {
 	return Palette{
 		Title:    []string{paramBold, cPurple},
@@ -117,9 +118,14 @@ var (
 	enabled = computeEnabled()
 )
 
-// selectPalette returns the palette for the current high-contrast setting.
+// selectPalette returns the palette for the current background and high-contrast settings.
 func selectPalette() Palette {
-	if HighContrast() {
+	switch light, contrast := LightBackground(), HighContrast(); {
+	case light && contrast:
+		return LightHighContrastPalette()
+	case light:
+		return LightPalette()
+	case contrast:
 		return HighContrastPalette()
 	}
 	return DefaultPalette()
@@ -150,10 +156,10 @@ func IsTerminal(fd uintptr) bool {
 	return term.IsTerminal(int(fd))
 }
 
-// Enabled reports whether styling helpers currently emit escape codes.
+// Enabled reports whether the styling helpers emit escape codes.
 func Enabled() bool { return enabled }
 
-// SetEnabled forces colour on or off. Exposed for tests.
+// SetEnabled forces colour on or off. It is exported for tests.
 func SetEnabled(on bool) { enabled = on }
 
 // Style wraps s with the given SGR codes. Empty strings stay empty so callers

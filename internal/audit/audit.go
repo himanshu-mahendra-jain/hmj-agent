@@ -5,7 +5,9 @@
 package audit
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,8 +19,8 @@ import (
 // maxArgBytes caps the recorded tool arguments.
 const maxArgBytes = 8 * 1024
 
-// maxFileBytes is the size at which the log is moved to <path>.1, replacing any
-// previous one, and a new log is started. A variable so tests can lower it.
+// maxFileBytes is the size at which the log is moved to <path>.1, replacing any previous
+// one, and a new log is started. It is a variable so that tests can lower it.
 var maxFileBytes int64 = 10 * 1024 * 1024
 
 var (
@@ -93,19 +95,36 @@ func Record(tool, args string, d time.Duration, outputBytes int, execErr error) 
 	writeLocked(e)
 }
 
-// writeLocked appends e, rotating the file first if it is full. Write failures are
-// reported to the diagnostic log only: auditing must never break a turn.
+// writeLocked appends e, rotating the file first if it is full. Failures are reported to the
+// diagnostic log only: auditing must never break a turn.
 func writeLocked(e Entry) {
 	if file == nil {
 		return
 	}
 	e.Time = time.Now().UTC()
-	line, err := json.Marshal(e)
+	// A path or a command's error can contain bytes that are not UTF-8, which the encoder refuses
+	// by default. With this option it writes them as U+FFFD, so the entry is not lost.
+	line, err := json.Marshal(e, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
+		logging.L().Warn("audit entry not encoded", "tool", e.Tool, "error", err.Error())
 		return
 	}
-	if info, err := file.Stat(); err == nil && info.Size()+int64(len(line)) > maxFileBytes {
-		if rotateLocked(); file == nil {
+	info, err := file.Stat()
+	// Every hmj on the machine appends to the same log, and any of them can rotate it. The
+	// file this process has open is then <path>.1, and rotating because that file is full
+	// would move the log the other hmj started over <path>.1 and lose the entries in it.
+	// The file at path is opened instead, and its own size decides.
+	if err == nil && replacedLocked(info) {
+		if reopenLocked(); file == nil {
+			return
+		}
+		info, err = file.Stat()
+	}
+	if err == nil && info.Size()+int64(len(line)) > maxFileBytes {
+		if err := os.Rename(path, path+".1"); err != nil {
+			logging.L().Warn("audit log rotation failed", "path", path, "error", err.Error())
+		}
+		if reopenLocked(); file == nil {
 			return
 		}
 	}
@@ -114,12 +133,22 @@ func writeLocked(e Entry) {
 	}
 }
 
-func rotateLocked() {
+// replacedLocked reports whether path names another file than the open one, whose file info
+// is open, or no file at all: the log was rotated by another hmj or deleted.
+func replacedLocked(open os.FileInfo) bool {
+	atPath, err := os.Stat(path)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return !os.SameFile(open, atPath)
+}
+
+// reopenLocked closes the open file and opens the one at path in its place, creating it when
+// it is missing. When that fails it sets file to nil, which switches auditing off: a log
+// that cannot be opened would otherwise fail on every later record.
+func reopenLocked() {
 	if err := file.Close(); err != nil {
 		logging.L().Warn("audit log close failed", "path", path, "error", err.Error())
-	}
-	if err := os.Rename(path, path+".1"); err != nil {
-		logging.L().Warn("audit log rotation failed", "path", path, "error", err.Error())
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

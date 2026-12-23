@@ -7,8 +7,12 @@
       "apiKey": "$ANTHROPIC_API_KEY",
       "models": [
         {
-          "id": "claude-opus-5-5",
-          "effort": "high",
+          "id": "claude-opus-5-6",
+          "effort": "xhigh"
+        },
+        {
+          "id": "claude-fable-5-2",
+          "effort": "xhigh",
           "speed": "fast"
         }
       ]
@@ -19,8 +23,8 @@
       "apiKey": "$GEMINI_API_KEY",
       "models": [
         {
-          "id": "gemini-4-hydrogen",
-          "effort": "high"
+          "id": "gemini-4-neon",
+          "effort": "xhigh"
         }
       ]
     },
@@ -30,7 +34,8 @@
       "apiKey": "$OPENAI_API_KEY",
       "models": [
         {
-          "id": "gpt-6-luna"
+          "id": "gpt-6.3-astra",
+          "effort": "xhigh"
         }
       ]
     },
@@ -40,7 +45,8 @@
       "apiKey": "$OPENAI_API_KEY",
       "models": [
         {
-          "id": "gpt-6-luna"
+          "id": "gpt-6-luna",
+          "effort": "none"
         }
       ]
     }

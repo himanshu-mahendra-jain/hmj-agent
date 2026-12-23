@@ -24,7 +24,7 @@ func TestEffortLabel(t *testing.T) {
 		{config.APICompletions, "", "high", "off", "default (high not sent: thinking off)"},
 		{config.APIAnthropic, "", "minimal", "", "low (from minimal)"},
 		{config.APIGemini, "", "none", "", "low (from none)"},
-		{config.APIGemini, "", "minimal", "", "low (from minimal)"},
+		{config.APIGemini, "", "minimal", "", "minimal"},
 		{config.APIResponses, "", "none", "", "none"},
 		{config.APICompletions, "", "", "", "default"},
 		{"", "https://api.anthropic.com", "high", "", "high"},       // inferred from the URL

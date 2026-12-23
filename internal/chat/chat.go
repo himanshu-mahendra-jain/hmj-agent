@@ -2,6 +2,7 @@ package chat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json/v2"
@@ -27,9 +28,13 @@ type Message struct {
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
-	// Images are pictures a tool result carries after its text, sent to providers that take
-	// them and replaced by a note elsewhere.
+	// Images are the pictures of a tool result, which follow its text. They are sent to providers
+	// that accept them and replaced by a note for the others.
 	Images []Image `json:"images,omitempty"`
+	// IsError marks a tool result that reports the tool's failure instead of its output. The
+	// text cannot tell the two apart, because a file or a command's output may itself begin
+	// with "error:".
+	IsError bool `json:"is_error,omitzero"`
 	// Blocks are provider-opaque content blocks of an assistant message, kept in
 	// the order the model produced them. They must be replayed verbatim (for
 	// example Anthropic thinking signatures), so they are not rendered or edited.
@@ -38,7 +43,7 @@ type Message struct {
 
 // Block is one opaque provider content block that must be replayed unchanged in later requests.
 // Anthropic uses Type "thinking" (Text, Signature) and "redacted_thinking" (Data). The OpenAI
-// Responses API uses Type "reasoning" (Signature holds the item ID, Data the encrypted content).
+// Responses API uses Type "reasoning" (Signature is the item ID, Data the encrypted content).
 type Block struct {
 	Type      string `json:"type"`
 	Text      string `json:"text,omitempty"`
@@ -57,7 +62,7 @@ type ToolCall struct {
 	ThoughtSignature string `json:"thought_signature,omitempty"`
 }
 
-// ToolCallFunction names the function to run and carries its arguments as a JSON-encoded string.
+// ToolCallFunction names the function to run and gives its arguments as a JSON-encoded string.
 type ToolCallFunction struct {
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
@@ -67,10 +72,10 @@ type ToolCallFunction struct {
 type ToolDefinition struct {
 	Type     string             `json:"type"`
 	Function FunctionDefinition `json:"function"`
-	// StreamArguments asks a provider that holds a call's arguments back until they are
-	// complete to send them as the model writes them, unchecked, so the status line can show
-	// them growing. It is for tools whose arguments can be large; only Anthropic needs it.
-	StreamArguments bool `json:"-"`
+	// StreamArguments asks a provider that sends a call's arguments only once they are complete to
+	// send them as the model writes them, unchecked, so the status line can show them growing. It
+	// is for tools whose arguments can be large; only Anthropic needs it.
+	StreamArguments bool `json:"stream_arguments,omitzero"`
 }
 
 // FunctionDefinition describes a callable function: its name, purpose and JSON Schema parameters.
@@ -106,7 +111,7 @@ type TokenUsage struct {
 	Speed string `json:"-"`
 }
 
-// PromptTokensDetails holds prompt-cache counters, which providers report under different field
+// PromptTokensDetails has the prompt-cache counters, which providers report under different field
 // names.
 type PromptTokensDetails struct {
 	CachedTokens         int `json:"cached_tokens,omitempty"`
@@ -165,8 +170,11 @@ type Client struct {
 	// "api" (see DetectWireAPI); empty disables that.
 	ConfigPath string
 	// OnProtocolDetected, when set, is called once a provider's protocol has been found by
-	// probing, with whether it was saved to ConfigPath.
+	// probing, with whether it was saved to ConfigPath. Calls never overlap.
 	OnProtocolDetected func(provider, api string, saved bool)
+	// OnThinkingDropped, when set, is called the first time a conversation's request is to be sent
+	// again without the thinking blocks the API found invalid (see WithThinkingDrop).
+	OnThinkingDropped func()
 	// protocols remembers detection results for this process.
 	protocols *protocolMemory
 }
@@ -186,11 +194,11 @@ func NewClient(cfg config.Config) *Client {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		// Without this, Go asks for gzip on every request. An event stream of small deltas
-		// gains little from compression, and a compressing proxy may hold the stream back
-		// before passing it on.
+		// Without this, Go asks for gzip on every request. An event stream of small deltas gains
+		// little from compression, and a compressing proxy may buffer the stream before passing it
+		// on.
 		DisableCompression: true,
 	}
 
@@ -201,9 +209,9 @@ func NewClient(cfg config.Config) *Client {
 		HTTPClient: &http.Client{
 			Transport: transport,
 			Timeout:   0, // Streaming requests have no fixed total timeout; context controls cancellation
-			// Never follow redirects: Go drops Authorization on a cross-host redirect but
-			// forwards x-api-key and x-goog-api-key, so a redirect could hand the key to
-			// another host. The 3xx answer is reported instead (httpErrorFromResponse).
+			// Redirects are never followed: Go drops Authorization on a cross-host redirect but
+			// forwards x-api-key and x-goog-api-key, so a redirect could send the key to another
+			// host. The 3xx answer is reported instead (httpErrorFromResponse).
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -231,13 +239,14 @@ func (c *Client) WithModelOverride(ref config.ModelRef, change func(*config.Mode
 	return c.clone(cfg)
 }
 
-// Quiet returns a copy of c that reports retries and detected protocols only in the diagnostic
-// log, for requests that run while the terminal belongs to something else. The copy shares the
+// Quiet returns a copy of c that reports retries, detected protocols and dropped thinking blocks
+// only in the diagnostic log, for requests that run while the terminal belongs to something else. The copy shares the
 // protocol memory with c.
 func (c *Client) Quiet() *Client {
 	cc := c.clone(c.Config)
 	cc.OnRetry = nil
 	cc.OnProtocolDetected = nil
+	cc.OnThinkingDropped = nil
 	return cc
 }
 
@@ -294,11 +303,10 @@ func (c *Client) StreamChat(
 // ctx's error when ctx ends first.
 func (c *Client) waitToRetry(ctx context.Context, retryCfg RetryConfig, attempt int, retryAfter time.Duration, err error) error {
 	delay := min(time.Duration(float64(retryCfg.InitialBackoff)*math.Pow(retryCfg.BackoffFactor, float64(attempt))), retryCfg.MaxBackoff)
-	// If the provider explicitly told us when the limit resets (a
-	// Retry-After header or a "try again in 4m39s" body hint), honor that
-	// exact window (plus a small buffer) instead of the naive backoff
-	// schedule. Such hints can legitimately exceed MaxBackoff, e.g. an
-	// hourly quota that resets in several minutes.
+	// When the provider says when the limit resets, in a Retry-After header or a body hint such as
+	// "try again in 4m39s", the wait is that time plus a small buffer instead of the backoff
+	// schedule. Such a wait may be longer than MaxBackoff, as for an hourly quota that resets in
+	// several minutes.
 	if retryAfter > 0 {
 		buf := retryCfg.RetryBuffer
 		if buf == 0 {
@@ -306,8 +314,8 @@ func (c *Client) waitToRetry(ctx context.Context, retryCfg RetryConfig, attempt 
 		}
 		delay = retryAfter + buf
 	}
-	// Jitter +/- 20% (skipped for server-provided exact waits, where we
-	// want to land just after the reset, not before it).
+	// The delay is changed at random by up to 20% either way. A wait the provider gave is left
+	// exact, because the retry must come after the reset and never before it.
 	if retryAfter == 0 && delay > 0 {
 		jitter := time.Duration((rand.Float64()*0.4 - 0.2) * float64(delay))
 		delay += jitter
@@ -321,8 +329,8 @@ func (c *Client) waitToRetry(ctx context.Context, retryCfg RetryConfig, attempt 
 		c.OnRetry(attempt+1, retryCfg.MaxRetries, delay, err)
 	}
 
-	// The select below already wakes immediately if the user halts with
-	// Esc (ctx cancellation), even for long quota-reset waits.
+	// The select returns at once when the user stops the turn with Esc, which cancels ctx, however
+	// long the wait is.
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -341,9 +349,8 @@ func (c *Client) streamChatOnce(
 	onReasoning func(string),
 	onDelta func(string),
 ) (Message, *TokenUsage, time.Duration, bool, error) {
-	// Detection logs its own outcome once. A detection that failed for want of auth still runs
-	// the turn as Responses, whose own request then reports the auth error; a cancelled one
-	// ends here.
+	// Detection logs its own outcome once. A detection that failed on authentication still runs the
+	// turn as Responses, whose own request then reports the auth error; a cancelled one ends here.
 	api, _, err := c.DetectWireAPI(ctx, providerName, provider)
 	if err != nil && ctx.Err() != nil {
 		return Message{}, nil, 0, false, err
@@ -379,8 +386,22 @@ func (c *Client) streamChatWith(
 // the only guard against a connection that silently stops making progress.
 var StreamIdleTimeout = 120 * time.Second
 
+// responseHeaderTimeout is how long a provider may take to send its response headers. It
+// equals StreamIdleTimeout because both limit the same thing, a connection that sends nothing.
+// Some servers and proxies send the headers only with the first token, so a model that thinks
+// for 90 seconds is silent before the headers on one and after them on another.
+const responseHeaderTimeout = 120 * time.Second
+
 // ErrStreamStalled reports that a streaming response delivered no bytes for StreamIdleTimeout.
 var ErrStreamStalled = errors.New("stream stalled")
+
+// errIncompleteStream reports a stream without the event that ends every complete response of its
+// protocol: a stop reason for Anthropic, response.completed or response.incomplete for OpenAI
+// Responses and interaction.completed for Gemini. The connection closed cleanly but too early, so
+// the last thing in it, such as a tool call's arguments, may be cut short. It is retried when no
+// output has been shown yet. Chat Completions streams are not checked, because not every
+// compatible server ends them with a finish reason or [DONE].
+var errIncompleteStream = errors.New("the provider's stream ended before the response was complete")
 
 // retryableStreamError is an error the provider reports inside an otherwise successful stream,
 // such as Anthropic's overloaded_error. It is retried when no output has been delivered yet.
@@ -390,7 +411,7 @@ type retryableStreamError struct {
 
 func (e *retryableStreamError) Error() string { return e.err.Error() }
 
-// Unwrap exposes the underlying provider error.
+// Unwrap returns the provider's error.
 func (e *retryableStreamError) Unwrap() error { return e.err }
 
 // idleWatchdog cancels a stream when no bytes have been read for a full idle period. Every
@@ -434,22 +455,24 @@ func (r *idleReader) Read(p []byte) (int, error) {
 	return r.ReadCloser.Read(p)
 }
 
+// responseRequestID returns the ID the provider gave the request, which its support needs to look
+// into it, or "". Anthropic sends it as request-id and OpenAI as x-request-id.
+func responseRequestID(resp *http.Response) string {
+	return cmp.Or(resp.Header.Get("request-id"), resp.Header.Get("x-request-id"))
+}
+
 // logResponse records in the diagnostic log how a provider answered a model request: how long
 // its response headers took, the HTTP version, any content encoding and the provider's request
 // ID, which its support needs to look into a request. For Anthropic it also records the
 // organization and workspace the API key ran in, whose rate and spend limits the request counted
 // toward.
 func logResponse(req *http.Request, resp *http.Response, headersAfter time.Duration) {
-	requestID := resp.Header.Get("request-id")
-	if requestID == "" {
-		requestID = resp.Header.Get("x-request-id")
-	}
 	logging.L().Debug("http response",
 		"host", req.URL.Host,
 		"status", resp.StatusCode,
 		"proto", resp.Proto,
 		"content_encoding", resp.Header.Get("Content-Encoding"),
-		"request_id", requestID,
+		"request_id", responseRequestID(resp),
 		"organization_id", resp.Header.Get("anthropic-organization-id"),
 		"workspace_id", resp.Header.Get("anthropic-workspace-id"),
 		"headers_after", headersAfter,
@@ -500,22 +523,22 @@ func (c *Client) doStream(ctx context.Context, req *http.Request, onEvent func(e
 	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return 0, false, err
 	}
-	// Name the request, which the provider's support needs to look into it.
-	if id := resp.Header.Get("request-id"); eventErr && id != "" {
+	if id := responseRequestID(resp); eventErr && id != "" {
 		err = fmt.Errorf("%w (request_id %s)", err, id)
 	}
 	if watchdog.Stalled() {
 		return 0, !started(), fmt.Errorf("%w: no data for %s: %w", ErrStreamStalled, StreamIdleTimeout, err)
 	}
-	if _, ok := errors.AsType[*retryableStreamError](err); ok {
-		return 0, !started(), err
+	if rse, ok := errors.AsType[*retryableStreamError](err); ok {
+		// An error inside a stream has no Retry-After header, but its message may give the wait.
+		return ParseRateLimitHint(rse.Error()), !started(), err
 	}
 	return 0, !started() && IsRetryableNetError(err), err
 }
 
 // encodeRequestBody encodes a request body for a provider with map keys sorted. encoding/json/v2
-// otherwise walks maps in random order, so a tool schema or replayed tool-call arguments changed key
-// order from run to run, and the prompt the API caches changed with it.
+// otherwise walks maps in random order, so a tool schema or replayed tool-call arguments would
+// change key order from run to run, and the prompt the API caches would change with it.
 //
 // It writes to a buffer rather than calling json.Marshal, which builds the body in an encoder
 // buffer and then copies it: for a body of several megabytes that is a third less allocated.

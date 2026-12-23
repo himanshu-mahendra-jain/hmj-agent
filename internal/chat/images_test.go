@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // useImageDir points the image store at a fresh directory for the test.
@@ -18,7 +19,7 @@ func useImageDir(t *testing.T) string {
 	return dir
 }
 
-// imageToolResult returns a transcript ending in a tool result that carries img.
+// imageToolResult returns a transcript ending in a tool result that has img.
 func imageToolResult(img Image) []Message {
 	return []Message{
 		{Role: "user", Content: "look"},
@@ -129,6 +130,41 @@ func TestStoreImage(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, a.File)); err != nil {
 		t.Errorf("the kept file was pruned: %v", err)
+	}
+}
+
+// TestStoringAPictureAgainKeepsIt checks that a picture read again counts as the newest, so
+// pruning removes others before it.
+func TestStoringAPictureAgainKeepsIt(t *testing.T) {
+	dir := useImageDir(t)
+	again, err := StoreImage([]byte("again"), "image/png", 1, 1, "a.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := StoreImage([]byte("other"), "image/png", 1, 1, "b.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, age := range map[string]time.Duration{again.File: 2 * time.Hour, other.File: time.Hour} {
+		stored := time.Now().Add(-age)
+		if err := os.Chtimes(filepath.Join(dir, file), stored, stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := StoreImage([]byte("again"), "image/png", 1, 1, "a.png"); err != nil {
+		t.Fatal(err)
+	}
+	old := maxStoredImages
+	maxStoredImages = 2
+	defer func() { maxStoredImages = old }()
+	if _, err := StoreImage([]byte("new"), "image/png", 1, 1, "c.png"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, again.File)); err != nil {
+		t.Errorf("the picture stored again was pruned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, other.File)); err == nil {
+		t.Error("the picture not used since was kept")
 	}
 }
 

@@ -49,35 +49,6 @@ func TestAgentsRulesPriorityOverReadme(t *testing.T) {
 	}
 }
 
-func TestLoadSystemPromptCapsAt160Lines(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	var b strings.Builder
-	for i := 1; i <= 250; i++ {
-		b.WriteString("line ")
-		b.WriteString(string(rune('0' + (i % 10))))
-		b.WriteString("\n")
-	}
-	// Give unique markers to line 160 and 161
-	lines := strings.Split(b.String(), "\n")
-	lines[159] = "UNIQUE_LINE_160"
-	lines[160] = "UNIQUE_LINE_161"
-	if err := os.WriteFile(filepath.Join(tmpDir, "README.md"), []byte(strings.Join(lines, "\n")), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	prompt := session.LoadSystemPrompt(tmpDir)
-	if !strings.Contains(prompt, "UNIQUE_LINE_160") {
-		t.Errorf("expected prompt to contain line 160")
-	}
-	if strings.Contains(prompt, "UNIQUE_LINE_161") {
-		t.Errorf("expected prompt NOT to contain line 161 (capped at 160 lines)")
-	}
-	if !strings.Contains(session.DefaultSystemPrompt, "160 lines") {
-		t.Errorf("expected DefaultSystemPrompt to mention 160 lines rule")
-	}
-}
-
 // TestDefaultSystemPromptSendsLongCommandsToTheBackground checks that the prompt asks for long
 // commands to run in the background and for the turn to end, not to wait on them.
 func TestDefaultSystemPromptSendsLongCommandsToTheBackground(t *testing.T) {
@@ -119,7 +90,7 @@ func TestCorruptSessionPreserved(t *testing.T) {
 		t.Fatal("expected non-nil SessionManager")
 	}
 
-	// Verify that a .corrupt. file was created
+	// The unreadable file must have been renamed to a .corrupt. file.
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +109,7 @@ func TestCorruptSessionPreserved(t *testing.T) {
 		t.Errorf("the damaged file is still in place: %v", err)
 	}
 
-	// Saving should succeed and write a valid new file
+	// Saving must succeed and write a valid new file.
 	if err := sm.Save(); err != nil {
 		t.Fatalf("sm.Save() failed: %v", err)
 	}
@@ -154,47 +125,29 @@ func TestCorruptSessionPreserved(t *testing.T) {
 func TestSessionResumeMatrix(t *testing.T) {
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "mock", Model: "mock-model"})
 	// An in-memory LoadSessionManager seeds a "default" conversation; three more follow.
-	sm.New("alpha")
-	sm.New("beta project")
-	sm.New("gamma")
+	newConversation(t, sm, "alpha")
+	newConversation(t, sm, "beta project")
+	newConversation(t, sm, "gamma")
 
-	// Empty query
-	if _, err := sm.Resume("  "); err == nil {
-		t.Error("expected error for empty query")
-	}
-	// Exact ID (IDs are "1".."4"; 3 = "beta project")
+	// IDs are "1".."4"; 3 = "beta project"
 	conv, err := sm.Resume("3")
-	if err != nil || conv.Name != "beta project" {
-		t.Errorf("resume by ID failed: %v", err)
+	if err != nil || conv.Name != "beta project" || sm.ActiveID != "3" {
+		t.Errorf("resume by ID = %v, %v; want beta project active", conv, err)
 	}
-	// Exact name (case-insensitive)
-	conv, err = sm.Resume("ALPHA")
-	if err != nil || conv.Name != "alpha" {
-		t.Errorf("resume by name failed: %v", err)
+	// Only an ID names a conversation: a name, part of one or a number past the IDs does not.
+	for _, query := range []string{"", "  ", "alpha", "ALPHA", "beta", "99", "zzz-nothing"} {
+		if _, err := sm.Resume(query); err == nil {
+			t.Errorf("Resume(%q) succeeded, want not found", query)
+		}
 	}
-	// 1-based index resolves identically here
-	conv, err = sm.Resume("4")
-	if err != nil || conv.Name != "gamma" {
-		t.Errorf("resume by index failed: %v", err)
-	}
-	// Out-of-range index falls through to fuzzy matching -> error
-	if _, err := sm.Resume("99"); err == nil {
-		t.Error("expected error for out-of-range index")
-	}
-	// Partial name match
-	conv, err = sm.Resume("beta")
-	if err != nil || conv.Name != "beta project" {
-		t.Errorf("resume by partial name failed: %v", err)
-	}
-	// No match
-	if _, err := sm.Resume("zzz-nothing"); err == nil {
-		t.Error("expected error for no match")
+	if sm.ActiveID != "3" {
+		t.Errorf("a failed Resume changed the active conversation to %s", sm.ActiveID)
 	}
 }
 
 func TestConversationUserMessageCount(t *testing.T) {
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "mock", Model: "mock-model"})
-	conv := sm.New("counter")
+	conv := newConversation(t, sm, "counter")
 	conv.Messages = []chat.Message{
 		{Role: "user", Content: "q1"},
 		{Role: "assistant", Content: "a1"},
@@ -207,7 +160,7 @@ func TestConversationUserMessageCount(t *testing.T) {
 
 func TestSessionRenameDeletePaths(t *testing.T) {
 	sm := session.LoadSessionManager("", config.ModelRef{Provider: "p", Model: "m"})
-	conv := sm.New("orig")
+	conv := newConversation(t, sm, "orig")
 
 	if err := sm.Rename(conv.ID, "renamed"); err != nil {
 		t.Errorf("rename failed: %v", err)
@@ -227,21 +180,21 @@ func TestSessionRenameDeletePaths(t *testing.T) {
 	}
 }
 
-// TestSessionCounterPersistsAcrossLoads is a regression test: conversation IDs
-// must not restart from 1 after a restart (which would collide with old IDs).
+// TestSessionCounterPersistsAcrossLoads checks that conversation IDs do not restart from 1 after
+// a restart, which would collide with old IDs.
 func TestSessionCounterPersistsAcrossLoads(t *testing.T) {
 	path := t.TempDir()
 
 	sm := session.LoadSessionManager(path, testModelRef())
 	for range 3 {
-		sm.New("conv")
+		newConversation(t, sm, "conv")
 	}
 	if err := sm.Save(); err != nil {
 		t.Fatal(err)
 	}
 
 	sm2 := session.LoadSessionManager(path, testModelRef())
-	conv := sm2.New("another")
+	conv := newConversation(t, sm2, "another")
 	if conv.ID == "1" || conv.ID == "2" || conv.ID == "3" {
 		t.Errorf("counter did not persist across loads; new conversation got duplicate id %q", conv.ID)
 	}
@@ -270,7 +223,7 @@ func TestSessionConcurrentAccess(t *testing.T) {
 	for i := range 8 {
 		wg.Go(func() {
 			for range 25 {
-				sm.New(fmt.Sprintf("conv-%d", i))
+				newConversation(t, sm, fmt.Sprintf("conv-%d", i))
 				_ = sm.Active()
 				_ = sm.List()
 				if err := sm.Save(); err != nil {
@@ -287,19 +240,18 @@ func TestConversationAutoTitleRenameDelete(t *testing.T) {
 	sm := session.LoadSessionManager("", modelRef)
 	conv := sm.Active()
 
-	// 1. Test auto-titling
+	// The first prompt titles a conversation that has its default name.
 	conv.MaybeAutoTitle("Fix database deadlock when updating user accounts")
 	if !strings.HasPrefix(conv.Name, "Fix database deadlock") {
 		t.Fatalf("expected auto-titled conversation, got %q", conv.Name)
 	}
 
-	// Shouldn't overwrite custom name
+	// A later prompt does not replace that title.
 	conv.MaybeAutoTitle("Another prompt")
 	if !strings.HasPrefix(conv.Name, "Fix database deadlock") {
 		t.Fatalf("auto-title overwrote existing non-default title, got %q", conv.Name)
 	}
 
-	// 2. Test rename
 	err := sm.Rename(conv.ID, "New Renamed Title")
 	if err != nil {
 		t.Fatalf("failed to rename: %v", err)
@@ -308,8 +260,8 @@ func TestConversationAutoTitleRenameDelete(t *testing.T) {
 		t.Fatalf("expected New Renamed Title, got %q", conv.Name)
 	}
 
-	// 3. Test delete
-	c2 := sm.New("temporary-chat")
+	// Deleting the active conversation makes the remaining one active.
+	c2 := newConversation(t, sm, "temporary-chat")
 	if len(sm.List()) != 2 {
 		t.Fatalf("expected 2 conversations, got %d", len(sm.List()))
 	}
@@ -324,7 +276,7 @@ func TestConversationAutoTitleRenameDelete(t *testing.T) {
 		t.Fatalf("expected active conversation to revert to conv, got %s", sm.Active().ID)
 	}
 
-	// Deleting the last conversation should create a new default
+	// Deleting the last conversation creates a new default one.
 	err = sm.Delete(conv.ID)
 	if err != nil {
 		t.Fatalf("failed to delete last conversation: %v", err)
@@ -335,15 +287,16 @@ func TestConversationAutoTitleRenameDelete(t *testing.T) {
 }
 
 func TestLoadSystemPromptFromReadme(t *testing.T) {
+	setHome(t)
 	tmpDir := t.TempDir()
 
-	// 1. Without README, returns DefaultSystemPrompt
+	// Without a README, the prompt is DefaultSystemPrompt.
 	promptDefault := session.LoadSystemPrompt(tmpDir)
 	if promptDefault != session.DefaultSystemPrompt {
 		t.Fatalf("expected DefaultSystemPrompt, got %s", promptDefault)
 	}
 
-	// 2. With README.md, returns prompt augmented with README content
+	// With a README.md, the prompt is DefaultSystemPrompt followed by the README's content.
 	readmeContent := "# Project Guidelines\n- Always use latest Go\n- No third-party modules"
 	readmePath := filepath.Join(tmpDir, "README.md")
 	if err := os.WriteFile(readmePath, []byte(readmeContent), 0644); err != nil {
@@ -361,7 +314,7 @@ func TestLoadSystemPromptFromReadme(t *testing.T) {
 		t.Errorf("expected prompt to contain 'Always use latest Go', got %s", promptAugmented)
 	}
 
-	// 3. Test SyncSystemPrompt on Conversation
+	// SyncSystemPrompt inserts the system message into an empty conversation.
 	conv := &session.Conversation{}
 	conv.SyncSystemPrompt(promptAugmented)
 	if len(conv.Messages) != 1 || conv.Messages[0].Role != "system" {
@@ -371,7 +324,7 @@ func TestLoadSystemPromptFromReadme(t *testing.T) {
 		t.Errorf("expected system message content to match promptAugmented")
 	}
 
-	// Updating prompt replaces index 0
+	// A second call replaces that message and adds none.
 	conv.SyncSystemPrompt("new prompt")
 	if len(conv.Messages) != 1 || conv.Messages[0].Content != "new prompt" {
 		t.Fatalf("expected updated system message, got %+v", conv.Messages)
@@ -380,7 +333,8 @@ func TestLoadSystemPromptFromReadme(t *testing.T) {
 
 // Repeated corruption keeps only the newest damaged copies, so backups don't pile up.
 func TestCorruptSessionBackupsArePruned(t *testing.T) {
-	dir := t.TempDir()
+	// The brackets are a pattern to a glob, and the path must not be read as one.
+	dir := filepath.Join(t.TempDir(), "sessions [old]")
 	sessionFile := writeConversationFile(t, dir, "1", "{broken")
 	// Seven older backups, oldest first by timestamp.
 	for i := range 7 {
@@ -391,9 +345,15 @@ func TestCorruptSessionBackupsArePruned(t *testing.T) {
 	}
 	session.LoadSessionManager(dir, config.ModelRef{Provider: "p", Model: "m"})
 
-	backups, err := filepath.Glob(sessionFile + ".corrupt.*")
+	entries, err := os.ReadDir(filepath.Dir(sessionFile))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var backups []string
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".corrupt.") {
+			backups = append(backups, filepath.Join(filepath.Dir(sessionFile), e.Name()))
+		}
 	}
 	if len(backups) != 5 {
 		t.Fatalf("kept %d backups, want 5: %v", len(backups), backups)
@@ -420,4 +380,14 @@ func writeConversationFile(t *testing.T, dir, id, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// newConversation starts a conversation with sm.New, which must succeed, and returns it.
+func newConversation(t testing.TB, sm *session.SessionManager, name string) *session.Conversation {
+	t.Helper()
+	conv, err := sm.New(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conv
 }

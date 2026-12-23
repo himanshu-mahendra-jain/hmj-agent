@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// --- Streaming styles -------------------------------------------------------
-
 // Thinking opens a streamed reasoning region; pair with Reset().
 func Thinking() string { return Raw(pal.ThinkingParam...) }
 
@@ -29,7 +27,7 @@ func BrightWhite(s string) string { return Style(s, pal.Text...) }
 // FooterJoin renders the dim " | " separator used between status fields.
 func FooterJoin() string { return Style(" | ", pal.Faint...) }
 
-// Cached is the muted-green treatment for "N cached" in the token footer.
+// Cached styles "N cached" in the token footer in muted green.
 func Cached(s string) string { return Style(s, pal.GlyphAdd...) }
 
 // Steps renders "(n steps)".

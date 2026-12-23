@@ -17,7 +17,7 @@ func BenchmarkSave(b *testing.B) {
 	for c := range 5 {
 		conv := sm.Active()
 		if c > 0 {
-			conv = sm.New(fmt.Sprintf("conv %d", c))
+			conv = newConversation(b, sm, fmt.Sprintf("conv %d", c))
 		}
 		for i := range 100 {
 			conv.Messages = append(conv.Messages,

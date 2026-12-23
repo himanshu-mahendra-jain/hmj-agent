@@ -31,8 +31,8 @@ func TestJobNoticesSplitFromThePrompt(t *testing.T) {
 }
 
 // TestResumedJobNoticesAreNotThePrompt checks that a resumed transcript shows a turn started by
-// finished jobs as a turn shows it, each notice's first line, not as a prompt holding the jobs'
-// output, and that only prompts the user typed are counted.
+// finished jobs as a turn shows it, each notice's first line, not as a prompt containing the
+// jobs' output, and that only prompts the user typed are counted.
 func TestResumedJobNoticesAreNotThePrompt(t *testing.T) {
 	theme.SetEnabled(false)
 	conv := &session.Conversation{Messages: []chat.Message{
@@ -53,6 +53,33 @@ func TestResumedJobNoticesAreNotThePrompt(t *testing.T) {
 	}
 	if got := conv.PromptCount(); got != 2 {
 		t.Errorf("PromptCount = %d, want 2", got)
+	}
+}
+
+// TestTypedInputLeavesOutWhatHmjWrote checks what counts as typed by the user in a user
+// message: the prompt without the job notices before it, and nothing of a message that is
+// only notices or hmj's note after a compaction made while a turn ran.
+func TestTypedInputLeavesOutWhatHmjWrote(t *testing.T) {
+	notice := jobNotice("5", "OK")
+	for content, want := range map[string]string{
+		"fix the build": "fix the build",
+		withJobNotices([]string{notice}, "and lint?"): "and lint?",
+		withJobNotices([]string{notice}, ""):          "",
+		session.ContinueAfterCompaction:               "",
+	} {
+		if got := session.TypedInput(content); got != want {
+			t.Errorf("TypedInput(%q) = %q, want %q", content, got, want)
+		}
+	}
+	conv := &session.Conversation{Messages: []chat.Message{
+		{Role: "system", Content: "s"},
+		{Role: "assistant", Blocks: []chat.Block{{Type: chat.BlockSummary, Text: "summary"}}},
+		{Role: "user", Content: session.ContinueAfterCompaction},
+		{Role: "assistant", Content: "done"},
+		{Role: "user", Content: "next"},
+	}}
+	if got := conv.PromptCount(); got != 1 {
+		t.Errorf("PromptCount = %d, want 1: the note after a compaction is not a prompt", got)
 	}
 }
 

@@ -32,7 +32,7 @@ func (t *FetchURLTool) Definition() chat.ToolDefinition {
 			Description: "Fetch and read text content from a web page or documentation URL, converting HTML to clean plain text. " +
 				"It asks the site for Markdown first, shows GitHub file pages as the raw file, decodes base64 file sources " +
 				"(googlesource ?format=TEXT) and indents JSON. On documentation sites, <site>/llms.txt often lists the pages " +
-				"to read, <site>/llms-full.txt holds all of them, and many pages are served as Markdown at their URL plus .md. " +
+				"to read, <site>/llms-full.txt has the text of all of them, and many pages are served as Markdown at their URL plus .md. " +
 				"Pages from public hosts are kept for 15 minutes, so fetching one again returns that copy; local and " +
 				"private hosts are fetched every time. " +
 				"For downloading binary files (executables, archives, images), use run_command with curl instead.",
@@ -98,7 +98,8 @@ func newFetchClient() *http.Client {
 		// Each request also has its own deadline, timeout_seconds; this only bounds a caller
 		// that sets none.
 		Timeout: maxFetchTimeout,
-		// Follow redirects but never into non-HTTP(S) schemes (file:, gopher:, etc.)
+		// Redirects are followed, but never into a scheme other than HTTP or HTTPS (file:,
+		// gopher: and so on).
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 				return fmt.Errorf("redirect to non-HTTP scheme %q blocked", req.URL.Scheme)
@@ -212,7 +213,6 @@ func (t *FetchURLTool) Execute(ctx context.Context, argsJSON string) (string, er
 		notes = append(notes, fmt.Sprintf("the response is over %s and was cut there, so the end of the page is missing", formatSize(MaxFetchBodyBytes)))
 	}
 
-	// Detect binary content
 	if isBinaryContent(contentType, body) {
 		return fmt.Sprintf("[binary content (%s, %d bytes) detected at %s. To download binaries, use run_command: 'curl -fsSL -o <filename> %s']",
 			contentType, len(body), targetURL, targetURL), nil
@@ -224,17 +224,19 @@ func (t *FetchURLTool) Execute(ctx context.Context, argsJSON string) (string, er
 		notes = append(notes, "decoded from base64")
 	} else if indented, ok := indentJSON(contentType, body); ok {
 		text = indented
-	} else if isHTMLResponse(contentType, string(body)) {
-		text = htmlToText(string(body))
 	} else {
 		text = string(body)
-		if isMarkdownResponse(contentType) {
+		if isHTMLResponse(contentType, text) {
+			text = htmlToText(text, resp.Request.URL)
+		} else if isMarkdownResponse(contentType) {
 			notes = append(notes, "the site served Markdown")
 		}
 	}
 
 	text = strings.TrimSpace(text)
-	storeFetch(parsedURL, text, notes[responseNotes:])
+	if !isLocalHost(resp.Request.URL.Hostname()) { // A public address can redirect to a local one.
+		storeFetch(parsedURL, text, notes[responseNotes:])
+	}
 	return fetchResult(targetURL, text, notes, maxLines), nil
 }
 
@@ -249,7 +251,7 @@ func isBinaryContent(contentType string, data []byte) bool {
 			return true
 		}
 	}
-	// Check first 512 bytes for null byte
+	// A NUL byte in the first 512 bytes marks the content as binary.
 	checkLen := min(len(data), 512)
 	return bytes.IndexByte(data[:checkLen], 0) != -1
 }

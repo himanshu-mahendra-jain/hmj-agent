@@ -123,6 +123,26 @@ func TestFetchURLDoesNotCacheLocalPagesOrErrors(t *testing.T) {
 	}
 }
 
+// A page a public address redirected to on this machine is fetched every time too.
+func TestFetchURLDoesNotCacheARedirectToALocalPage(t *testing.T) {
+	var version atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "short.example.test" {
+			http.Redirect(w, r, "http://localhost/page", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "version %d", version.Add(1))
+	}))
+	defer srv.Close()
+	tool := cacheTestTool(t, srv)
+	for _, want := range []string{"version 1", "version 2"} {
+		if out := run(t, tool, `{"url":"http://short.example.test/"}`); !strings.HasSuffix(out, want) {
+			t.Errorf("got %q, want it to end with %q", out, want)
+		}
+	}
+}
+
 func TestIsLocalHost(t *testing.T) {
 	local := []string{"localhost", "LOCALHOST.", "127.0.0.1", "::1", "10.1.2.3", "192.168.0.5", "172.16.0.1", "169.254.1.1", "fe80::1", "0.0.0.0", "devbox", "app.localhost", "printer.local", "svc.internal"}
 	public := []string{"example.com", "docs.example.test", "8.8.8.8", "2001:4860:4860::8888", "raw.githubusercontent.com"}
@@ -161,7 +181,7 @@ func TestFetchCacheDropsTheOldestPages(t *testing.T) {
 	}
 }
 
-// The cache holds at most maxCachedBytes of text, dropping the oldest pages first, and keeps
+// The cache keeps at most maxCachedBytes of text, dropping the oldest pages first, and keeps
 // no page larger than that.
 func TestFetchCacheBoundsItsSize(t *testing.T) {
 	srv, _ := countingServer(t, "text/plain")
@@ -182,6 +202,9 @@ func TestFetchCacheBoundsItsSize(t *testing.T) {
 	storeFetch(mustParse(t, "https://huge.example.test/"), strings.Repeat("x", maxCachedBytes+1), nil)
 	if _, ok := cachedFetch("https://huge.example.test/"); ok {
 		t.Error("a page over the whole limit is cached")
+	}
+	if _, ok := cachedFetch("https://site3.example.test/"); !ok {
+		t.Error("a page over the whole limit removed the others")
 	}
 }
 

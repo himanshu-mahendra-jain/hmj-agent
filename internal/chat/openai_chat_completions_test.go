@@ -54,7 +54,7 @@ func TestCompletionsAccumulator(t *testing.T) {
 		streamed.WriteString(token)
 	})
 
-	// Subsequent chunk finishing tool call
+	// The next chunk finishes the tool call.
 	mustChunk(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \"test.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":15,"completion_tokens":25,"total_tokens":40}}`, nil)
 
 	msg, usage := acc.result()
@@ -80,6 +80,23 @@ func TestCompletionsStreamErrorChunk(t *testing.T) {
 	}
 	if err := acc.handle(`{"error":{}}`, nil, nil); err == nil || !strings.Contains(err.Error(), `{"error":{}}`) {
 		t.Errorf("err without a message = %v, want the chunk shown", err)
+	}
+}
+
+// A tool call made by Gemini is sent without its signature, which the conversation keeps.
+func TestCompletionsLeavesOutThoughtSignatures(t *testing.T) {
+	history := []Message{{Role: "assistant", ToolCalls: []ToolCall{
+		{ID: "c1", Type: "function", Function: ToolCallFunction{Name: "f", Arguments: "{}"}, ThoughtSignature: "SIG"},
+	}}}
+	body, err := encodeRequestBody(convertMessagesToCompletions(history))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "thought_signature") || !strings.Contains(string(body), `"id":"c1"`) {
+		t.Errorf("request has %s, want the call without a signature", body)
+	}
+	if history[0].ToolCalls[0].ThoughtSignature != "SIG" {
+		t.Error("the conversation lost the signature")
 	}
 }
 

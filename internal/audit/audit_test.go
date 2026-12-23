@@ -28,6 +28,9 @@ func readEntries(t *testing.T, path string) []Entry {
 		}
 		entries = append(entries, e)
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
 	return entries
 }
 

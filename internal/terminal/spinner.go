@@ -16,8 +16,8 @@ import (
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 const (
-	// spinnerInterval is the redraw cadence; fast enough to feel alive, slow
-	// enough to stay invisible next to real streaming output.
+	// spinnerInterval is the time between redraws. It is short enough for the animation to
+	// look smooth, and long enough that the redraws are a small part of what a turn writes.
 	spinnerInterval = 100 * time.Millisecond
 
 	spinnerHideCursor = "\x1b[?25l"
@@ -27,24 +27,22 @@ const (
 // accessibleReportInterval is how often accessibility mode appends a progress line.
 var accessibleReportInterval = 15 * time.Second
 
-// Spinner is a lightweight single-line activity indicator drawn at the start
-// of a turn, before the first streamed token arrives. It gives immediate
-// feedback that the submitted prompt was accepted and the model is working —
-// critical when network latency or retry backoff delays time-to-first-token.
+// Spinner is a one-line activity indicator drawn at the start of a turn, before the first
+// streamed token arrives. It shows at once that the prompt was accepted and the model is
+// working, which matters when network latency or a retry delays the first token.
 //
-// The spinner degrades gracefully:
+// The spinner adapts to where it runs:
 //   - When stdout is not a TTY (pipes, files, `go test`, CI), or TERM=dumb,
-//     it draws nothing and every call is effectively free.
+//     it draws nothing and every call returns at once.
 //   - In accessibility mode it is append-only: it prints `[working] label` when
 //     it starts and a new `[working] label (Ns)` line every 15 seconds. It never
 //     redraws, erases or hides the cursor, so screen readers hear each line once.
 //
-// All terminal writes (draw, erase, cursor show/hide) happen while holding
-// the internal mutex, so retry notices from the chat client and halt messages
-// from the key listener can safely pause or stop the spinner from their own
-// goroutines without interleaving. Stop is synchronous: it waits for the draw
-// goroutine to erase the line before returning, guaranteeing a clean hand-off
-// to subsequent writers.
+// All terminal writes (draw, erase, cursor show/hide) happen while the internal mutex is held,
+// so retry notices from the chat client and halt messages from the key listener can pause or
+// stop the spinner from their own goroutines without interleaving. Stop is synchronous: it
+// waits for the draw goroutine to erase the line before returning, so whoever writes next
+// starts on an empty line.
 type Spinner struct {
 	label string
 	// status and detail follow the label on the drawn line: the turn's progress, and the
@@ -66,9 +64,8 @@ type Spinner struct {
 	doneCh     chan struct{}
 }
 
-// activeSpinner tracks the currently running spinner so other writers that
-// print on separate goroutines (retry notices, halt messages) can stop or
-// temporarily clear the line before emitting their own output.
+// activeSpinner is the spinner that is running, so writers on other goroutines (retry notices,
+// halt messages) can stop it or clear its line before they print.
 var activeSpinner atomic.Pointer[Spinner]
 
 // NewSpinner creates a spinner writing to stdout with the given label
@@ -158,11 +155,10 @@ func (s *Spinner) Start() {
 	go s.loop()
 }
 
-// Stop halts the animation, erases the drawn line and restores the cursor,
-// blocking until the erase has completed so subsequent output starts on a
-// clean line. In accessibility mode nothing is erased: Stop only ends the
-// progress lines. Safe to call multiple times, on a never-started spinner, or on
-// a nil receiver.
+// Stop halts the animation, erases the drawn line and restores the cursor, blocking until the
+// erase has completed so subsequent output starts on a clean line. In accessibility mode
+// nothing is erased: Stop only ends the progress lines. It is safe to call several times, on a
+// spinner that never started, or on a nil receiver.
 func (s *Spinner) Stop() {
 	if s == nil {
 		return
@@ -215,8 +211,8 @@ func (s *Spinner) loop() {
 		paused := s.paused
 		s.mu.Unlock()
 		if !paused {
-			// draw re-validates active/paused under the lock, closing the
-			// gap between the check above and the actual terminal write.
+			// draw checks active and paused again under the lock, because either can change
+			// between the check above and the terminal write.
 			s.draw()
 		}
 	}
@@ -317,9 +313,9 @@ func (s *Spinner) eraseLocked() {
 	}
 }
 
-// PauseActiveSpinner erases the running spinner's line (if any) and suspends
-// redraws, letting another goroutine print without interleaving. Call
-// ResumeActiveSpinner afterwards. No-op when no spinner is running.
+// PauseActiveSpinner erases the running spinner's line (if any) and suspends redraws, letting
+// another goroutine print without interleaving. Call ResumeActiveSpinner afterwards. It does
+// nothing when no spinner is running.
 func PauseActiveSpinner() {
 	if s := activeSpinner.Load(); s != nil {
 		s.mu.Lock()
@@ -329,8 +325,8 @@ func PauseActiveSpinner() {
 	}
 }
 
-// ResumeActiveSpinner un-suspends redraws after PauseActiveSpinner and
-// repaints the line immediately. No-op when no spinner is running.
+// ResumeActiveSpinner un-suspends redraws after PauseActiveSpinner and repaints the line
+// immediately. It does nothing when no spinner is running.
 func ResumeActiveSpinner() {
 	if s := activeSpinner.Load(); s != nil {
 		s.mu.Lock()
@@ -340,10 +336,9 @@ func ResumeActiveSpinner() {
 	}
 }
 
-// StopActiveSpinner synchronously stops and erases the running spinner, if
-// any. Used by the halt listener so an aborted turn tears the indicator down
-// immediately instead of leaving it paused until agent.Run notices the
-// cancellation.
+// StopActiveSpinner synchronously stops and erases the running spinner, if any. The halt
+// listener calls it, so an aborted turn removes the indicator at once instead of leaving it
+// paused until agent.Run notices the cancellation.
 func StopActiveSpinner() {
 	if s := activeSpinner.Load(); s != nil {
 		s.Stop()

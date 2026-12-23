@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,9 +42,11 @@ func (t *WriteFileTool) Definition() chat.ToolDefinition {
 	}
 }
 
+// writeFileInput has the tool's arguments. Content is a pointer to tell a call that leaves it out,
+// which is an error, from one that sends "" to make the file empty.
 type writeFileInput struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path    string  `json:"path"`
+	Content *string `json:"content"`
 }
 
 func (t *WriteFileTool) Execute(ctx context.Context, argsJSON string) (string, error) {
@@ -54,8 +57,12 @@ func (t *WriteFileTool) Execute(ctx context.Context, argsJSON string) (string, e
 	if in.Path == "" {
 		return "", fmt.Errorf("path is required")
 	}
-	if len(in.Content) > MaxWritableFileSize {
-		return "", fmt.Errorf("content too large (>10MB): %d bytes", len(in.Content))
+	if in.Content == nil {
+		return "", errors.New(`content is required; send "" to make the file empty`)
+	}
+	content := []byte(*in.Content)
+	if len(content) > MaxWritableFileSize {
+		return "", fmt.Errorf("content too large (>10MB): %d bytes", len(content))
 	}
 
 	absPath, err := ResolvePath(in.Path)
@@ -63,23 +70,32 @@ func (t *WriteFileTool) Execute(ctx context.Context, argsJSON string) (string, e
 		return "", err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	dir := filepath.Dir(absPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
 	var backupNote string
-	if info, err := os.Stat(absPath); err == nil && info.Mode().IsRegular() && info.Size() <= MaxWritableFileSize {
-		if old, err := os.ReadFile(absPath); err == nil {
-			backupNote = backupFile(absPath, old)
+	if info, err := os.Stat(absPath); err == nil {
+		// Opening a named pipe that nothing reads waits forever, and a device is not a file to
+		// replace.
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("failed to write %s: it exists and is not a regular file", in.Path)
 		}
+		backupNote = backupFileOnDisk(absPath)
 	}
-	if err := os.WriteFile(absPath, []byte(in.Content), 0o644); err != nil {
+	if err := ctx.Err(); err != nil { // Backing up a large file takes a while.
+		return "", err
+	}
+	if err := os.WriteFile(absPath, content, 0o644); err != nil {
 		return "", fmt.Errorf("failed to write %s: %w", in.Path, err)
 	}
 
-	msg := fmt.Sprintf("successfully wrote %d bytes to %s", len(in.Content), in.Path) + backupNote
-	if warn := FastSyntaxCheck(ctx, absPath, []byte(in.Content)); warn != "" {
+	msg := fmt.Sprintf("wrote %d bytes to %s", len(content), in.Path) + backupNote
+	if warn := FastSyntaxCheck(ctx, absPath, content); warn != "" {
 		msg += "\n\n" + warn
 	}
 	return msg, nil

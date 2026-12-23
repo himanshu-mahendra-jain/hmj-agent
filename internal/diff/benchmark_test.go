@@ -16,15 +16,15 @@ func generateLines(count int, prefix string) string {
 	return sb.String()
 }
 
-// BenchmarkDiff_SmallSurgicalEdit tests diffing a surgical edit in a 500-line file.
-func BenchmarkDiff_SmallSurgicalEdit(b *testing.B) {
+// BenchmarkDiff_TwoLineEdit measures the diff of a two-line edit in a 500-line file.
+func BenchmarkDiff_TwoLineEdit(b *testing.B) {
 	lines := make([]string, 500)
 	for i := range lines {
 		lines[i] = fmt.Sprintf("function taskStep%d() { return %d; }", i, i)
 	}
 	oldContent := strings.Join(lines, "\n") + "\n"
 
-	// Surgical edit: modify 2 lines in the middle
+	// The edit changes 2 lines in the middle.
 	modified := make([]string, len(lines))
 	copy(modified, lines)
 	modified[250] = "function taskStep250() { return 99999; } // modified"
@@ -70,8 +70,8 @@ func BenchmarkDiff_MediumFile(b *testing.B) {
 	}
 }
 
-// BenchmarkDiff_LargeFile_10kLines tests surgical edits in a 10,000-line file.
-// Tests the efficiency of common prefix/suffix trimming.
+// BenchmarkDiff_LargeFile_10kLines measures a small edit in a 10,000-line file, where
+// trimming the common prefix and suffix does most of the work.
 func BenchmarkDiff_LargeFile_10kLines(b *testing.B) {
 	lines := make([]string, 10000)
 	for i := range lines {
@@ -81,7 +81,7 @@ func BenchmarkDiff_LargeFile_10kLines(b *testing.B) {
 
 	modified := make([]string, len(lines))
 	copy(modified, lines)
-	// Change 5 lines around line 5000
+	// The edit changes 5 lines in the middle.
 	for i := 5000; i < 5005; i++ {
 		modified[i] = fmt.Sprintf("record_%05d: UPDATED_VALUE_%05d", i, i)
 	}
@@ -116,5 +116,3 @@ func BenchmarkDiff_LCSBudgetFallback(b *testing.B) {
 		}
 	}
 }
-
-// --- ListFiles Benchmarks ---

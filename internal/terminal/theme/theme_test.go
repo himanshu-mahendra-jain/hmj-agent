@@ -157,7 +157,7 @@ func TestThemeFormatDiffStats(t *testing.T) {
 	}
 }
 
-func TestThemeSPngHelpers(t *testing.T) {
+func TestDangerCautionAndDiffLines(t *testing.T) {
 	SetEnabled(false)
 	defer SetEnabled(false)
 
@@ -173,7 +173,7 @@ func TestThemeSPngHelpers(t *testing.T) {
 	if got := AddedLine(" 5 ", "+", "func greet() {"); got != " 5 + func greet() {" {
 		t.Fatalf("disabled AddedLine = %q", got)
 	}
-	// Indentation must be preserved in disabled mode
+	// Indentation must be preserved when colour is off.
 	if got := RemovedLine(" 5 ", "-", "    x := 1"); got != " 5 -     x := 1" {
 		t.Fatalf("disabled RemovedLine lost indentation: %q", got)
 	}
@@ -192,7 +192,8 @@ func TestThemeSPngHelpers(t *testing.T) {
 		t.Fatalf("enabled AddedLine missing dark charcoal bg or spring green text: %q", add)
 	}
 
-	// Indentation and embedded inline marks must be preserved in enabled mode
+	// Indentation and embedded inline marks must be preserved when colour is
+	// on.
 	remIndented := RemovedLine(" 5 ", "-", "    x := 1")
 	if !strings.Contains(remIndented, "    x := 1") {
 		t.Fatalf("enabled RemovedLine lost indentation: %q", remIndented)
@@ -202,7 +203,8 @@ func TestThemeSPngHelpers(t *testing.T) {
 		t.Fatalf("enabled AddedLine lost indentation: %q", addIndented)
 	}
 
-	// Embedded mark must restore line background and not insert stray spaces
+	// An embedded mark must restore the line's background and insert no stray
+	// spaces.
 	marked := "const Version = \"" + Mark("v0.1.0") + "\""
 	remMarked := RemovedLine(" 1 ", "-", marked)
 	if strings.Contains(remMarked, "\"  v0.1.0  \"") {

@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// newAwokenInput is a seamlessInput reading keys from a pipe, waking on wake.
-func newAwokenInput(t *testing.T, wake chan struct{}, typed string) (*seamlessInput, *os.File) {
+// newAwokenInput is a promptInput reading keys from a pipe, waking on wake.
+func newAwokenInput(t *testing.T, wake chan struct{}, typed string) (*promptInput, *os.File) {
 	t.Helper()
 	keys, w, err := os.Pipe()
 	if err != nil {
@@ -26,13 +26,13 @@ func newAwokenInput(t *testing.T, wake chan struct{}, typed string) (*seamlessIn
 			t.Error(err)
 		}
 	})
-	s := &seamlessInput{fd: int(keys.Fd()), ed: NewPromptEditor(""), wake: wake, wakeFd: pipe.r}
+	s := &promptInput{fd: int(keys.Fd()), ed: NewPromptEditor(""), wake: wake, wakeFd: pipe.r}
 	s.ed.runes = []rune(typed)
 	return s, w
 }
 
 // awokenWithin runs s.awoken and fails the test if it does not return within a second.
-func awokenWithin(t *testing.T, s *seamlessInput) bool {
+func awokenWithin(t *testing.T, s *promptInput) bool {
 	t.Helper()
 	done := make(chan bool, 1)
 	go func() { done <- s.awoken() }()

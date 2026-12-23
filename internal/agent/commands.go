@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,17 +19,21 @@ import (
 )
 
 // HandleNew creates and switches to a new conversation and clears the screen. Earlier
-// conversations are kept and stay available in /resume.
+// conversations are kept and stay available in /resume. When the active one cannot be saved, it
+// stays active and the error says so.
 func HandleNew(sm *session.SessionManager) error {
-	conv := sm.New("")
+	conv, err := sm.New("")
+	if err != nil {
+		return err
+	}
 	if err := sm.Save(); err != nil {
 		return err
 	}
-	// Clear-screen escapes only make sense on a real terminal; never emit
-	// them into piped/captured output, and accessibility output is append-only.
+	// The screen is cleared only on a real terminal: the escape sequences would be noise in
+	// piped or captured output, and accessibility output is append-only.
 	if theme.IsTerminal(os.Stdout.Fd()) && !theme.Accessibility() {
 		fmt.Print("\033[H\033[2J\033[3J")
-		PrintBanner()
+		PrintBanner(os.Stdout)
 	}
 	fmt.Printf("%s %s %s\n", theme.OK("created conversation"), theme.Accent(conv.Name), theme.Muted("(id: "+conv.ID+")"))
 	return nil
@@ -94,15 +99,20 @@ func HandleModels(cfg config.Config, sm *session.SessionManager, reader *bufio.R
 // resumeItemLabel formats a conversation as its label in the resume selector, noting when
 // another hmj has it open.
 func resumeItemLabel(c *session.Conversation, openElsewhere bool) string {
-	msgStr := "messages"
-	if c.PromptCount() == 1 {
-		msgStr = "message"
-	}
-	label := fmt.Sprintf("[%s] %s (%d user %s, model: %s/%s)", c.ID, c.Name, c.PromptCount(), msgStr, c.Model.Provider, c.Model.Model)
+	label := fmt.Sprintf("[%s] %s (%s, model: %s/%s)", c.ID, c.Name, userMessageCount(c), c.Model.Provider, c.Model.Model)
 	if openElsewhere {
 		label += " [open in another hmj]"
 	}
 	return label
+}
+
+// userMessageCount words the number of prompts the user typed in c: "1 user message",
+// "3 user messages".
+func userMessageCount(c *session.Conversation) string {
+	if n := c.PromptCount(); n != 1 {
+		return fmt.Sprintf("%d user messages", n)
+	}
+	return "1 user message"
 }
 
 // buildResumeItems converts the conversations into selector items and returns the
@@ -142,18 +152,29 @@ func resumeCallbacks(sm *session.SessionManager, actionMsgs *[]string) *terminal
 			return resumeItemLabel(conv, false), nil
 		},
 		OnDelete: func(item terminal.SelectItem) error {
-			convName := item.ID
+			convName, scratch := item.ID, ""
 			if c, ok := sm.Conversations[item.ID]; ok {
-				convName = c.Name
+				convName, scratch = c.Name, c.ScratchDir
 			}
 			err := sm.Delete(item.ID)
 			if err != nil {
 				return err
 			}
+			// The conversation's background jobs are stopped with it. Left running, they
+			// would go on for up to four hours with no conversation to report to and their
+			// logs deleted. They are stopped only once the delete has succeeded, as a
+			// conversation another hmj has open is refused and keeps its jobs.
+			msg := "deleted conversation: " + convName
+			switch stopped := tools.Jobs.DropOwner(scratch); {
+			case stopped == 1:
+				msg += " (stopped its background job)"
+			case stopped > 1:
+				msg += fmt.Sprintf(" (stopped its %d background jobs)", stopped)
+			}
 			if err := sm.Save(); err != nil {
 				return err
 			}
-			*actionMsgs = append(*actionMsgs, fmt.Sprintf("deleted conversation: %s", convName))
+			*actionMsgs = append(*actionMsgs, msg)
 			return nil
 		},
 	}
@@ -166,7 +187,7 @@ func printResumedConversation(conv *session.Conversation) {
 		theme.OK("resumed conversation"),
 		theme.Accent(conv.Name),
 		theme.Muted("(id: "+conv.ID+","),
-		theme.Muted(fmt.Sprintf("%d user messages)", conv.PromptCount())),
+		theme.Muted(userMessageCount(conv)+")"),
 		theme.Muted("model: "+conv.Model.Provider+"/"+conv.Model.Model),
 	)
 	if conv.UserMessageCount() > 0 {
@@ -175,7 +196,7 @@ func printResumedConversation(conv *session.Conversation) {
 }
 
 // HandleResume opens the interactive conversation resume / manager selector.
-func HandleResume(cfg config.Config, sm *session.SessionManager, reader *bufio.Reader) error {
+func HandleResume(sm *session.SessionManager, reader *bufio.Reader) error {
 	convs := sm.List()
 	if len(convs) == 0 {
 		fmt.Println("no conversations")
@@ -310,11 +331,11 @@ func accessibleShortcutRows() [][]string {
 	}
 }
 
-// PrintBanner draws the startup banner (title + shortcuts table).
-func PrintBanner() {
-	fmt.Printf("%s\n", theme.Title("HMJ Agent "+config.VersionString()))
-	fmt.Print(ShortcutsTable().Render())
-	fmt.Println()
+// PrintBanner draws the startup banner (title + shortcuts table) on out.
+func PrintBanner(out io.Writer) {
+	fmt.Fprintf(out, "%s\n", theme.Title("HMJ Agent "+config.VersionString()))
+	fmt.Fprint(out, ShortcutsTable().Render())
+	fmt.Fprintln(out)
 }
 
 // PrintShortcuts prints the formatted shortcuts and commands table.
@@ -330,9 +351,12 @@ type Turn struct {
 	Index    int
 	Prompt   string
 	Response string
-	// Compacted marks a turn that a compaction replaced: it is kept for /history, but the
-	// model no longer sees it.
+	// Compacted marks a turn that a compaction replaced: it is kept for /history, but the model
+	// does not see it.
 	Compacted bool
+	// continues marks the turn that begins with session.ContinueAfterCompaction: the rest of
+	// a turn whose start a compaction replaced while it ran.
+	continues bool
 	// parts are the pieces Response joins, so the model's text can be shown rendered and the
 	// tool calls and results as written.
 	parts []turnPart
@@ -370,13 +394,21 @@ func HistoryTurns(conv *session.Conversation) ([]Turn, error) {
 		turns[i].Compacted = true
 	}
 	for _, t := range turnsOf(conv.Messages) {
+		// The rest of a turn compacted while it ran is listed under the prompt that began
+		// it, which is in the last replaced turn.
+		if t.continues && len(turns) > 0 {
+			t.Prompt = turns[len(turns)-1].Prompt
+		}
 		t.Index = len(turns) + 1
 		turns = append(turns, t)
 	}
 	return turns, err
 }
 
-// turnsOf extracts the user-assistant turns from msgs.
+// turnsOf extracts the user-assistant turns from msgs. A turn starts at each user message but
+// session.ContinueAfterCompaction, which hmj writes in the middle of a turn: what follows it
+// stays in the turn it interrupts. When that turn is not in msgs, because the compaction
+// replaced it, what follows is a turn of its own, marked continues, with the note as its prompt.
 func turnsOf(msgs []chat.Message) []Turn {
 	var turns []Turn
 	var curTurn *Turn
@@ -397,12 +429,17 @@ func turnsOf(msgs []chat.Message) []Turn {
 	for _, m := range msgs {
 		switch m.Role {
 		case "user":
+			continues := m.Content == session.ContinueAfterCompaction
+			if continues && curTurn != nil {
+				continue
+			}
 			if curTurn != nil {
 				turns = append(turns, *curTurn)
 			}
 			curTurn = &Turn{
-				Index:  len(turns) + 1,
-				Prompt: m.Content,
+				Index:     len(turns) + 1,
+				Prompt:    m.Content,
+				continues: continues,
 			}
 		case "assistant":
 			if curTurn != nil {
@@ -480,7 +517,7 @@ func findTurn(turns []Turn, id string) *Turn {
 	return nil
 }
 
-// runTurnAction carries out the chosen turn action: copy to the clipboard or view in
+// runTurnAction performs the chosen turn action: copy to the clipboard or view in
 // the terminal. total is the number of turns in the conversation, used in messages.
 func runTurnAction(actionID string, turn *Turn, total int) error {
 	switch actionID {
@@ -503,7 +540,7 @@ func runTurnAction(actionID string, turn *Turn, total int) error {
 		}
 		fmt.Println(theme.OK(fmt.Sprintf("copied full turn [%d/%d] to clipboard (Markdown)", turn.Index, total)))
 	case "view":
-		fmt.Printf("\n%s %s\n", theme.Prompt("> you:"), theme.Text(turn.Prompt))
+		fmt.Printf("\n%s %s\n", theme.Prompt("> you:"), theme.Text(theme.Sanitize(turn.Prompt)))
 		if turn.Response != "" {
 			fmt.Printf("\n%s\n\n", turn.viewText())
 		}

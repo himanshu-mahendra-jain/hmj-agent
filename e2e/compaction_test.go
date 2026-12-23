@@ -83,7 +83,7 @@ func TestConversationIsCompactedOnlyOverTheLimit(t *testing.T) {
 }
 
 // A turn that runs past the limit is compacted between its steps, so one long turn cannot fill the
-// model's context window: the next step carries the compacted window and the note to go on. A
+// model's context window: the next step sends the compacted window and the note to go on. A
 // resumed transcript shows the compaction, not that note as a prompt.
 func TestLongTurnIsCompactedBetweenSteps(t *testing.T) {
 	t.Parallel()
@@ -119,7 +119,7 @@ func TestLongTurnIsCompactedBetweenSteps(t *testing.T) {
 }
 
 // A compact request that fails leaves the conversation as it was: the user is told, the next turn
-// carries the whole history, and compaction is tried again after it.
+// sends the whole history, and compaction is tried again after it.
 func TestFailedCompactionKeepsHistory(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

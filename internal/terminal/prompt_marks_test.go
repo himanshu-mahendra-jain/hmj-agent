@@ -16,7 +16,7 @@ func TestPromptMarksWrapPromptAndOutput(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	screen := newPTYScreen(t)
 	screen.setRaw(t)
-	ch := readSeamless(bufio.NewReader(screen.slave))
+	ch := startPromptInput(bufio.NewReader(screen.slave))
 
 	// "a", then Enter with "b" already pending: the newline is inserted, giving a second line.
 	screen.Type(t, "a\rb")
@@ -45,8 +45,9 @@ func TestPromptMarksWrapPromptAndOutput(t *testing.T) {
 	}
 }
 
-// TestPromptPrefixMarks checks when PromptPrefix carries the marks: on a terminal, but not in
-// accessibility mode, on the Linux console, on a dumb terminal or when output is not a terminal.
+// TestPromptPrefixMarks checks when PromptPrefix has the marks: on a terminal, but not in
+// accessibility mode, on the Linux console, on a dumb terminal or when output is not a
+// terminal.
 func TestPromptPrefixMarks(t *testing.T) {
 	theme.SetEnabled(false)
 	defer theme.SetAccessibility(false)
@@ -58,7 +59,7 @@ func TestPromptPrefixMarks(t *testing.T) {
 		}
 	})
 
-	screen := newPTYScreen(t) // stdout is now a terminal
+	screen := newPTYScreen(t) // stdout is a terminal from here on
 	_ = screen
 	cases := []struct {
 		name       string

@@ -12,7 +12,7 @@ import (
 )
 
 // fakeClipboard puts an xclip on PATH that stores what it is given in a file, and returns
-// that file's path. WAYLAND_DISPLAY is cleared so xclip is the utility chosen.
+// that file's path. DISPLAY is set and WAYLAND_DISPLAY cleared so xclip is the utility chosen.
 func fakeClipboard(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -23,11 +23,12 @@ func fakeClipboard(t *testing.T) string {
 	}
 	t.Setenv("PATH", dir)
 	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", ":0")
 	return store
 }
 
-// TestRunTurnActionCopiesAndViews checks every action of the /history turn browser: what
-// lands on the clipboard, without the response's escape sequence, and what is printed.
+// TestRunTurnActionCopiesAndViews checks every action of the /history turn browser: what is
+// copied to the clipboard, without the response's escape sequence, and what is printed.
 func TestRunTurnActionCopiesAndViews(t *testing.T) {
 	turn := &Turn{Index: 2, Prompt: "why?", Response: "because\x1b[2J"}
 	cases := []struct {
@@ -65,6 +66,19 @@ func TestRunTurnActionCopiesAndViews(t *testing.T) {
 				t.Errorf("clipboard = %q, want %q", data, tc.clipboard)
 			}
 		})
+	}
+}
+
+// TestViewTurnSanitizesThePrompt checks that a prompt's escape sequences, which piped input or a
+// job's output in a notice can contain, do not reach the terminal.
+func TestViewTurnSanitizesThePrompt(t *testing.T) {
+	out := captureOutput(t, func() {
+		if err := runTurnAction("view", &Turn{Index: 1, Prompt: "clear\x1b[2J this"}, 1); err != nil {
+			t.Errorf("runTurnAction: %v", err)
+		}
+	})
+	if !strings.Contains(out, "clear this") || strings.Contains(out, "\x1b[2J") {
+		t.Errorf("the prompt is shown as %q", out)
 	}
 }
 
@@ -114,8 +128,8 @@ func TestHandleHistoryActionMenuClosed(t *testing.T) {
 	}
 }
 
-// TestTurnBrowserHelpers checks the turn labels and lookups of the /history browser.
-func TestTurnBrowserHelpers(t *testing.T) {
+// TestTurnLabelsAndLookups checks the turn labels and lookups of the /history browser.
+func TestTurnLabelsAndLookups(t *testing.T) {
 	long := strings.Repeat("é", 70)
 	if got := turnSnippet("  line one\nline two  ", 60); got != "line one line two" {
 		t.Errorf("turnSnippet joined lines = %q", got)
@@ -155,6 +169,62 @@ func TestExtractTurnsNamesUnmatchedToolResults(t *testing.T) {
 	want := "⚙ list_files: {}\n\n│ list_files: a.go\n\n│ tool: lost"
 	if turns[0].Response != want {
 		t.Errorf("response = %q, want %q", turns[0].Response, want)
+	}
+}
+
+// TestHistoryAfterACompactionMidTurn checks /history for a turn that was compacted while it
+// ran. Its replies from before the compaction and those after it are both listed under the
+// prompt the user typed, and hmj's note to the model is never shown as a prompt.
+func TestHistoryAfterACompactionMidTurn(t *testing.T) {
+	conv := &session.Conversation{Messages: []chat.Message{
+		{Role: "system", Content: "s"},
+		{Role: "user", Content: "question 1"}, {Role: "assistant", Content: "answer 1"},
+		{Role: "user", Content: "refactor it"}, {Role: "assistant", Content: "started"},
+	}}
+	compaction := chat.Message{Role: "assistant", Blocks: []chat.Block{{Type: chat.BlockSummary, Text: "summary"}}}
+	if err := conv.ApplyCompaction(compaction, len(conv.Messages)); err != nil {
+		t.Fatal(err)
+	}
+	conv.Messages = append(conv.Messages,
+		chat.Message{Role: "user", Content: session.ContinueAfterCompaction},
+		chat.Message{Role: "assistant", Content: "went on"},
+		chat.Message{Role: "assistant", Content: "finished"})
+
+	turns, err := HistoryTurns(conv)
+	if err != nil || len(turns) != 3 {
+		t.Fatalf("HistoryTurns = %+v (%v), want 3 turns", turns, err)
+	}
+	if !turns[1].Compacted || turns[1].Prompt != "refactor it" || turns[1].Response != "started" {
+		t.Errorf("the replaced part of the turn = %+v", turns[1])
+	}
+	if turns[2].Compacted || turns[2].Index != 3 || turns[2].Prompt != "refactor it" || turns[2].Response != "went on\n\nfinished" {
+		t.Errorf("the rest of the turn = %+v, want it under the same prompt with both replies", turns[2])
+	}
+	if items := buildTurnItems(turns); items[1].Text != "[2/3] (compacted) refactor it" || items[2].Text != "[3/3] refactor it" {
+		t.Errorf("labels = %q, %q", items[1].Text, items[2].Text)
+	}
+
+	// A second compaction replaces the note too. It then lies in the middle of the turn it
+	// interrupted, and starts no turn of its own.
+	if err := conv.ApplyCompaction(compaction, len(conv.Messages)); err != nil {
+		t.Fatal(err)
+	}
+	conv.Messages = append(conv.Messages, chat.Message{Role: "user", Content: "question 3"}, chat.Message{Role: "assistant", Content: "answer 3"})
+	turns, err = HistoryTurns(conv)
+	if err != nil || len(turns) != 3 {
+		t.Fatalf("after a second compaction HistoryTurns = %+v (%v), want 3 turns", turns, err)
+	}
+	if turns[1].Prompt != "refactor it" || turns[1].Response != "started\n\nwent on\n\nfinished" || turns[2].Prompt != "question 3" {
+		t.Errorf("turns = %+v, want the whole turn under its prompt", turns[1:])
+	}
+
+	// With the replaced turns out of reach, the replies still show, under the note.
+	alone := turnsOf([]chat.Message{
+		{Role: "user", Content: session.ContinueAfterCompaction},
+		{Role: "assistant", Content: "went on"},
+	})
+	if len(alone) != 1 || alone[0].Prompt != session.ContinueAfterCompaction || alone[0].Response != "went on" {
+		t.Errorf("turnsOf without the turn's start = %+v", alone)
 	}
 }
 

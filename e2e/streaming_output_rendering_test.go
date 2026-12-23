@@ -106,8 +106,8 @@ func TestResizeWhileStreaming(t *testing.T) {
 	s.Quit()
 }
 
-// tableRowsAfter returns the rows of the screen below the last row holding marker that
-// belong to a drawn table.
+// tableRowsAfter returns the rows of a drawn table that are below the last row containing
+// marker.
 func tableRowsAfter(v *vtScreen, marker string) []string {
 	var rows []string
 	for _, l := range v.Lines()[v.RowOf(marker)+1:] {
@@ -118,8 +118,8 @@ func tableRowsAfter(v *vtScreen, marker string) []string {
 	return rows
 }
 
-// assertTableAligned checks that every table row below marker has the same display width, at most cols,
-// and that the right border of each row is in the same column.
+// assertTableAligned checks that every table row below marker has the same display width,
+// at most cols, and that the right border of each row is in the same column.
 func assertTableAligned(t *testing.T, v *vtScreen, marker string, cols int) {
 	t.Helper()
 	rows := tableRowsAfter(v, marker)
@@ -168,8 +168,8 @@ func TestResizeWhileTableStreams(t *testing.T) {
 	s.Quit()
 }
 
-// TestTableWithWideAndCombiningCharacters streams a table whose cells hold CJK text, emoji
-// and letters with combining accents. Every row must line up with the borders.
+// TestTableWithWideAndCombiningCharacters streams a table whose cells contain CJK text,
+// emoji and letters with combining accents. Every row must line up with the borders.
 func TestTableWithWideAndCombiningCharacters(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t)

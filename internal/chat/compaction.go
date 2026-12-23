@@ -11,35 +11,37 @@ import (
 	"hmj-agent/v2/internal/logging"
 )
 
-// The kinds of compaction block. A compaction message is an assistant message whose only content
-// is one such block; it stands in place of the conversation it summarizes, right after the system
-// prompt.
+// These are the kinds of compaction block. A compaction message is an assistant message whose
+// only content is one such block; it replaces the conversation it summarizes and comes right
+// after the system prompt.
 const (
 	// BlockAnthropicCompaction is the signed block the Anthropic API returns for a compaction
-	// request: Text holds the summary and Signature its signature. It is sent back unchanged.
+	// request: Text is the summary and Signature its signature. It is sent back unchanged.
 	BlockAnthropicCompaction = "compaction"
 	// BlockResponsesCompaction is the window the OpenAI Responses compact endpoint returns: Data
-	// holds its output items as a JSON array, sent back as-is at the start of the input.
+	// is its output items as a JSON array, which is sent back unchanged at the start of the
+	// input.
 	BlockResponsesCompaction = "responses_compacted_window"
 	// BlockSummary is a summary the model wrote in an ordinary request, for providers that have
-	// no compaction API: Text holds it.
+	// no compaction API: Text is the summary.
 	BlockSummary = "summary"
 )
 
-// SummaryPrefix opens the user message that carries a summary to a provider that cannot replay
-// the compaction block itself.
+// SummaryPrefix starts the user message that gives a summary to a provider that cannot replay the
+// compaction block itself.
 const SummaryPrefix = "[Summary of the earlier part of this conversation, written by the assistant for its own reference]"
 
 // SummaryAck is the assistant reply that follows a summary, so the transcript keeps alternating
 // roles.
 const SummaryAck = "Understood. I will continue from this summary."
 
-// unreadableSummary stands in for a compaction only the provider that made it can read.
+// unreadableSummary is sent in place of a compaction that only the provider that made it can
+// read.
 const unreadableSummary = "The earlier part of this conversation was compacted by another provider, and its summary cannot be read here."
 
 // summaryInstruction is the request that follows the conversation when the model is asked to
-// summarize it. The summary takes the conversation's place in later requests, so it asks for what
-// the model will need to carry on, in the model's own voice.
+// summarize it. The summary replaces the conversation in later requests, so it asks for what the
+// model will need to continue, in the model's own voice.
 const summaryInstruction = `Write a summary of the conversation above for your own use: in later requests this summary will stand in place of those messages, and you will continue the conversation from it. Write in the first person, as the assistant.
 
 Include:
@@ -79,7 +81,7 @@ func (b *Block) ReadableSummary() string {
 }
 
 // portableCompactions returns messages with every compaction message whose block is not of kind
-// native replaced by the summary in plain text: a user message that carries it, then SummaryAck.
+// native replaced by the summary in plain text: a user message with the summary, then SummaryAck.
 // Every protocol can send that, so a conversation compacted under one provider continues under
 // another. messages is returned unchanged when there is nothing to replace.
 func portableCompactions(messages []Message, native string) []Message {
@@ -112,13 +114,14 @@ func portableCompactions(messages []Message, native string) []Message {
 
 // Compact asks the model named by ref to compact messages, the conversation so far led by its
 // system prompt, and returns the compaction message that replaces everything after the system
-// prompt. tools are the conversation's tool definitions, which the request carries as the
+// prompt. tools are the conversation's tool definitions, which the request sends as the
 // conversation's requests do. The provider's compaction API is used where it has one: Anthropic's
-// on-demand compaction, or the OpenAI Responses compact endpoint. Elsewhere the model writes a summary in an ordinary request, which is
-// also the fallback when the provider rejects the compaction request as invalid or does not
-// offer it, as a compatible service or an older model may. When the provider finds the
-// conversation too long for the model, the model summarizes a shortened copy of it instead
-// (summarizeShortened). Retryable failures are retried according to RetryConfig.
+// on-demand compaction, or the OpenAI Responses compact endpoint. Elsewhere the model writes a
+// summary in an ordinary request. That is also the fallback when the provider rejects the
+// compaction request as invalid or does not offer it, as happens with a compatible service or a
+// model that does not support compaction. When the provider finds the conversation too long for
+// the model, the model summarizes a shortened copy of it instead (summarizeShortened). Retryable
+// failures are retried according to RetryConfig.
 func (c *Client) Compact(ctx context.Context, ref config.ModelRef, messages []Message, tools []ToolDefinition) (Message, error) {
 	provider, model, err := c.Config.ResolveModel(ref)
 	if err != nil {
@@ -134,7 +137,7 @@ func (c *Client) Compact(ctx context.Context, ref config.ModelRef, messages []Me
 	case config.APIAnthropic:
 		compacted, err = c.compactAnthropic(ctx, provider, model, messages, tools)
 	case config.APIResponses:
-		compacted, err = c.compactResponses(ctx, provider, model, messages)
+		compacted, err = c.compactResponses(ctx, provider, model, messages, tools)
 	default:
 		return c.summarizeOrShorten(ctx, ref, messages, tools)
 	}
@@ -161,7 +164,7 @@ func (c *Client) summarizeOrShorten(ctx context.Context, ref config.ModelRef, me
 }
 
 // summarize compacts messages for a provider without a compaction API: the model writes a summary
-// of them in an ordinary request that ends with summaryInstruction. The request carries the tool
+// of them in an ordinary request that ends with summaryInstruction. The request includes the tool
 // definitions, because providers reject a transcript with tool calls that defines no tools.
 func (c *Client) summarize(ctx context.Context, ref config.ModelRef, messages []Message, tools []ToolDefinition) (Message, error) {
 	request := make([]Message, 0, len(messages)+1)
@@ -171,12 +174,19 @@ func (c *Client) summarize(ctx context.Context, ref config.ModelRef, messages []
 }
 
 // writeSummary sends request, which ends by asking for a summary, and returns the reply as a
-// summary compaction.
+// summary compaction. A reply the provider says it cut off or declined is an error, even with
+// text in it: the summary replaces the conversation, so whatever it lacks would be lost.
 func (c *Client) writeSummary(ctx context.Context, ref config.ModelRef, request []Message, tools []ToolDefinition) (Message, error) {
 	discard := func(string) {}
-	reply, _, err := c.StreamChat(ctx, ref, request, tools, discard, discard)
+	reply, usage, err := c.StreamChat(ctx, ref, request, tools, discard, discard)
 	if err != nil {
 		return Message{}, err
+	}
+	if usage != nil {
+		switch usage.FinishReason {
+		case "length", "max_tokens", "model_context_window_exceeded", "incomplete", "content_filter", "refusal":
+			return Message{}, noSummaryError(usage)
+		}
 	}
 	if len(reply.ToolCalls) > 0 {
 		return Message{}, errSummaryToolCall

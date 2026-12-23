@@ -48,7 +48,7 @@ func TestRunCommandNotesAnInPlaceEdit(t *testing.T) {
 	}
 	tool := &RunCommandTool{}
 	out, _ := tool.Execute(context.Background(), mustJSON(t, map[string]any{"command": "sed -i 's/a/b/' " + f}))
-	if !strings.HasPrefix(out, "[command executed successfully with no output]\n[note: sed -i ") {
+	if !strings.HasPrefix(out, "[command succeeded with no output]\n[note: sed -i ") {
 		t.Errorf("success: %q", out)
 	}
 	out, _ = tool.Execute(context.Background(), mustJSON(t, map[string]any{"command": "sed -i 's/a/b/' " + f + "; exit 3"}))
